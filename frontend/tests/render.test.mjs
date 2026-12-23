@@ -9,7 +9,7 @@ test('SSR uses bulk API, handles embed IDs and backend failures', async t => {
   const servers = [7, 8].map(id => ({
     id, name: 'Fixture ' + id, ip: 'mc.example.org', port: '25565',
     description: '<img src=x onerror="window.auditXSS=1"> **Safe description**',
-    icon: null, link: 'https://example.org', telegram: null, discord: null,
+    icon: id === 7 ? 'data:image/png;base64,iVBORw0KGgo=' : null, link: 'https://example.org', telegram: null, discord: null,
     youtube: 'https://www.youtube.com/@fixture',
     uptime: { days: 30, percent: id === 7 ? 99.8 : null, coverage: id === 7 ? 75 : 0 },
     statuses: [{ date: new Date().toISOString(), isOnline: true, onlineCount: id, maxOnline: 50, version: 'Test' }]
@@ -35,6 +35,13 @@ test('SSR uses bulk API, handles embed IDs and backend failures', async t => {
   const response = await fetch(base);
   assert.equal(response.status, 200);
   const html = await response.text();
+  const csp = response.headers.get('content-security-policy');
+  const nonce = csp.match(/'nonce-([^']+)'/)[1];
+  assert.ok(!/script-src[^;]*unsafe-inline/.test(csp));
+  assert.ok([...html.matchAll(/<script\b[^>]*>/g)].every(([tag]) => tag.includes('nonce="' + nonce + '"')), 'every inline script needs the nonce');
+  assert.equal(response.headers.get('x-frame-options'), 'DENY');
+  assert.match(html, /\/icons\/7\?v=/);
+  assert.ok(!html.includes('base64,iVBOR'), 'icon data must not be embedded in the page');
   assert.match(html, /Fixture 7/);
   assert.match(html, /Fixture 8/);
   assert.match(html, /Аптайм за 30 днів/);
@@ -45,6 +52,7 @@ test('SSR uses bulk API, handles embed IDs and backend failures', async t => {
   seen.length = 0;
   const embed = await fetch(base + '/s/7?theme=dark');
   assert.equal(embed.status, 200);
+  assert.equal(embed.headers.get('x-frame-options'), null);
   assert.match(await embed.text(), /Fixture 7/);
   assert.deepEqual([...seen].sort(), ['/api/graph/7', '/api/servers/7']);
   seen.length = 0;

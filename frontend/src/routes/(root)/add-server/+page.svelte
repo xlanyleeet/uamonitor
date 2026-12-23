@@ -17,8 +17,36 @@
       }
     } catch {}
     draftReady=true;
-    void (async()=>{try{const r=await fetch('/api/applications/config');enabled=r.ok&&(await r.json()).enabled;}catch{}})();
+    void (async()=>{try{const r=await fetch('/api/applications/config');const config=r.ok?await r.json():{};siteKey=config.turnstileSiteKey||'';enabled=!!config.enabled;}catch{}})();
   });
+  type Turnstile = { render: (node: HTMLElement, options: Record<string, unknown>) => string; reset: (id: string) => void; remove: (id: string) => void };
+  let siteKey='';
+  let challenge='';
+  let resetChallenge=()=>{};
+  function loadTurnstile(): Promise<Turnstile> {
+    const ready=()=>(window as unknown as { turnstile?: Turnstile }).turnstile;
+    const loaded=ready();
+    if (loaded) return Promise.resolve(loaded);
+    return new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.onload=()=>{const api=ready();if(api)resolve(api);else reject(new Error('Turnstile unavailable'));};
+      script.onerror=()=>reject(new Error('Turnstile unavailable'));
+      document.head.append(script);
+    });
+  }
+  function turnstile(node: HTMLElement) {
+    let api: Turnstile | undefined;
+    let widget='';
+    let alive=true;
+    loadTurnstile().then(loaded=>{
+      if (!alive) return;
+      api=loaded;
+      widget=api.render(node,{sitekey:siteKey,language:'uk',callback:(token: string)=>{challenge=token;},'expired-callback':()=>{challenge='';}});
+    }).catch(()=>{message='Не вдалося завантажити перевірку на робота. Вимкніть блокувальник для цієї сторінки й оновіть її.';});
+    resetChallenge=()=>{challenge='';if(api&&widget)api.reset(widget);};
+    return { destroy() { alive=false;challenge='';resetChallenge=()=>{};if(api&&widget)api.remove(widget); } };
+  }
   let step = 1;
   let complete = false;
   let form: HTMLFormElement;
@@ -80,13 +108,13 @@
       if(busy || !enabled) return;
       busy=true;
       try {
-        const response=await fetch('/api/applications',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey},body:JSON.stringify({name,host,port,versions,modes,description,website,community,owner,role,channel,contact,rules,language,access,accessDetails,note,authorized,accepted})});
+        const response=await fetch('/api/applications',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey,...(challenge?{'X-Turnstile-Token':challenge}:{})},body:JSON.stringify({name,host,port,versions,modes,description,website,community,owner,role,channel,contact,rules,language,access,accessDetails,note,authorized,accepted})});
         const result=await response.json();
-        if(!response.ok){message=result.message || 'Не вдалося надіслати заявку.';return;}
+        if(!response.ok){message=result.message || 'Не вдалося надіслати заявку.';resetChallenge();return;}
         applicationID=result.id;complete=true;
         statusLink=window.location.origin+'/applications/'+encodeURIComponent(applicationID)+'#'+requestKey;
         try { sessionStorage.removeItem('um-application-draft'); } catch {}
-      }catch{message='Немає зв’язку із сервером. Повторіть надсилання: повторний запит не створить дубль.';}finally{busy=false;}
+      }catch{resetChallenge();message='Немає зв’язку із сервером. Повторіть надсилання: повторний запит не створить дубль.';}finally{busy=false;}
     }
     await tick();
     heading?.focus();
@@ -150,9 +178,9 @@
         {#if access!=='open'}<label class="application-field">Поясніть умови входу *<textarea bind:value={accessDetails} required minlength="10" maxlength="1000" rows="3" placeholder="Що має зробити гравець? Як модератор може перевірити сервер?"></textarea></label>{/if}
         <label class="application-field">Коментар для модератора<textarea bind:value={note} maxlength="1000" rows="3" placeholder="Що ще потрібно знати перед перевіркою?"></textarea></label>
         <div class="application-confirmations"><label><input type="checkbox" required bind:checked={authorized} /><span>Я є власником сервера або маю дозвіл представляти його. *</span></label><label><input type="checkbox" required bind:checked={accepted} /><span>Я прочитав <a class="text-link" href="/requirements" target="_blank" rel="noopener noreferrer">вимоги</a> та підтверджую правдивість введених даних у заявці. *</span></label></div>
-      </fieldset>{:else}<section class="application-review"><h2>Усе правильно?</h2><p class="form-section-description">Перевірте дані перед надсиланням. Заявка та приватний контакт будуть доступні модераторам у Discord.</p><div class="application-review-server"><span class="brand-symbol"><Icon name="server" size={28} /></span><div><h3>{name}</h3><p>{host}:{port}</p></div><span class="tag">JAVA EDITION</span></div><dl><div><dt>Опис</dt><dd>{description}</dd></div><div><dt>Версії та режими</dt><dd>{versions} · {modes}</dd></div><div><dt>Сайт</dt><dd>{website || 'Не вказано'}</dd></div><div><dt>Спільнота</dt><dd>{community}</dd></div><div><dt>Правила</dt><dd>{rules}</dd></div><div><dt>Мова</dt><dd>{language}</dd></div><div><dt>Умови входу</dt><dd>{access==='open'?'Відкритий вхід':accessDetails}</dd></div><div><dt>Представник</dt><dd>{owner} · {role==='owner'?'власник':'адміністрація'}</dd></div><div><dt>Приватний контакт</dt><dd>{channel}: {contact}</dd></div>{#if note}<div><dt>Коментар</dt><dd>{note}</dd></div>{/if}</dl><div class="admission-banner"><Icon name="clock" size={16} /><span>Заявка очікуватиме ручної перевірки. Сервер не публікується автоматично.</span></div></section>{/if}
+      </fieldset>{:else}<section class="application-review"><h2>Усе правильно?</h2><p class="form-section-description">Перевірте дані перед надсиланням. Заявка та приватний контакт будуть доступні модераторам у Discord.</p><div class="application-review-server"><span class="brand-symbol"><Icon name="server" size={28} /></span><div><h3>{name}</h3><p>{host}:{port}</p></div><span class="tag">JAVA EDITION</span></div><dl><div><dt>Опис</dt><dd>{description}</dd></div><div><dt>Версії та режими</dt><dd>{versions} · {modes}</dd></div><div><dt>Сайт</dt><dd>{website || 'Не вказано'}</dd></div><div><dt>Спільнота</dt><dd>{community}</dd></div><div><dt>Правила</dt><dd>{rules}</dd></div><div><dt>Мова</dt><dd>{language}</dd></div><div><dt>Умови входу</dt><dd>{access==='open'?'Відкритий вхід':accessDetails}</dd></div><div><dt>Представник</dt><dd>{owner} · {role==='owner'?'власник':'адміністрація'}</dd></div><div><dt>Приватний контакт</dt><dd>{channel}: {contact}</dd></div>{#if note}<div><dt>Коментар</dt><dd>{note}</dd></div>{/if}</dl><div class="admission-banner"><Icon name="clock" size={16} /><span>Заявка очікуватиме ручної перевірки. Сервер не публікується автоматично.</span></div>{#if siteKey}<div use:turnstile></div>{/if}</section>{/if}
       {#if message}<p role="status" class="application-message">{message}</p>{/if}
-      <div class="application-form-actions">{#if step>1}<button class="button" type="button" on:click={back}><Icon name="arrow" size={15} />Назад</button>{:else}<span class="small muted">Minecraft Java Edition</span>{/if}<button class="button button-primary" type="submit" disabled={busy || (step===3 && !enabled)}>{busy?'Надсилання…':step===3?'Надіслати заявку':'Далі'}<Icon name={step===3?'check':'chevron'} size={16} /></button></div>
+      <div class="application-form-actions">{#if step>1}<button class="button" type="button" on:click={back}><Icon name="arrow" size={15} />Назад</button>{:else}<span class="small muted">Minecraft Java Edition</span>{/if}<button class="button button-primary" type="submit" disabled={busy || (step===3 && (!enabled || (!!siteKey && !challenge)))}>{busy?'Надсилання…':step===3?'Надіслати заявку':'Далі'}<Icon name={step===3?'check':'chevron'} size={16} /></button></div>
     </form>
   </div><aside class="application-sidebar"><section class="panel"><span class="tag">ПРО ВІДБІР</span><h2>Спочатку знайомство. Потім публікація.</h2><p>Онлайн і популярність не замінюють перевірку. Ми дивимося на відповідність вимогам і прозорість інформації.</p><a class="text-link" href="/requirements">Прочитати вимоги ↗</a></section><section class="application-sidebar-note"><Icon name="clock" size={18} /><h3>Як це працює</h3><ul><li>Заявка очікує перевірки.</li><li>За потреби — уточнення від власника.</li><li>Схвалення або пояснення причини відмови.</li></ul></section><p class="small muted">Контакти доступні модераторам для перевірки заявки. Вони не публікуються в каталозі. Власнику відповідає модератор через вказаний контакт.</p></aside></div>
 {/if}

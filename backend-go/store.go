@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -59,8 +61,32 @@ func (s *Store) Migrate(ctx context.Context) error {
 }
 
 func (s *Store) Ready(ctx context.Context) error {
-	var version string
-	return s.pool.QueryRow(ctx, `SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 1`).Scan(&version)
+	files, err := migrations.ReadDir("migrations")
+	if err != nil {
+		return err
+	}
+	names := make([]string, len(files))
+	for i, file := range files {
+		names[i] = file.Name()
+	}
+	var applied int
+	if err = s.pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE name=ANY($1)`, names).Scan(&applied); err != nil {
+		return err
+	}
+	if applied != len(names) {
+		return fmt.Errorf("%d of %d migrations applied", applied, len(names))
+	}
+	return nil
+}
+
+// Icon returns the stored data URL, or an empty string when there is none.
+func (s *Store) Icon(ctx context.Context, id int) (string, error) {
+	var icon string
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(icon,'') FROM servers WHERE id=$1`, id).Scan(&icon)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return icon, err
 }
 
 // One query; histories are aggregated in PostgreSQL and never sent to the client.
@@ -100,7 +126,7 @@ func (s *Store) Servers(ctx context.Context, id int) ([]Server, error) {
 		srv.Uptime = summarizeUptime(knownSeconds, onlineSeconds)
 		srv.Statuses = []Status{}
 		if date != nil {
-			srv.Statuses = append(srv.Statuses, Status{*date, *online, count, max, version})
+			srv.Statuses = append(srv.Statuses, Status{*date, *online, count, max, version, s.staleAfterSeconds()})
 		}
 		out = append(out, srv)
 	}

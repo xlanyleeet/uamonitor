@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 import { api } from '#lib/server/api.ts';
+import { withIconURL } from '#lib/server/compact.ts';
 import type { GraphServer, Server } from '#lib/types.ts';
 
 export const load: PageServerLoad = async ({ fetch, params, getClientAddress }) => {
@@ -8,5 +9,5 @@ export const load: PageServerLoad = async ({ fetch, params, getClientAddress }) 
   const [server, graph] = await Promise.all([
     api<Server>(fetch, 'servers/' + params.server, getClientAddress()), api<GraphServer>(fetch, 'graph/' + params.server, getClientAddress())
   ]);
-  return { server: { ...server, graph } };
+  return { server: { ...withIconURL(server), graph } };
 };

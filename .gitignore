@@ -15,3 +15,5 @@ backend-go/*.exe
 frontend/.svelte-kit/
 frontend/build/
 dist/
+audit-workspace.json
+backend/audit-backend.json

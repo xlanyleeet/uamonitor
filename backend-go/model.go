@@ -8,6 +8,8 @@ type Status struct {
 	OnlineCount *int      `json:"onlineCount"`
 	MaxOnline   *int      `json:"maxOnline"`
 	Version     *string   `json:"version"`
+	// After this age the observation no longer describes the current state.
+	StaleAfterSeconds int `json:"staleAfterSeconds"`
 }
 
 type Server struct {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -121,6 +122,16 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if err = api.Admission.configureTurnstile(os.Getenv("UM_TURNSTILE_SITE_KEY"), os.Getenv("UM_TURNSTILE_SECRET")); err != nil {
+		return err
+	}
+	if api.Admission.retentionDays, err = envInt("UM_APPLICATION_RETENTION_DAYS", 0, 0, 3650); err != nil {
+		return err
+	}
+	networkCheckTarget = env("UM_NETWORK_CHECK", networkCheckTarget)
+	if _, _, err = net.SplitHostPort(networkCheckTarget); err != nil && networkCheckTarget != "off" {
+		return errors.New("UM_NETWORK_CHECK must be host:port or off")
+	}
 	api.TrustProxy, err = strconv.ParseBool(env("UM_TRUST_PROXY", "false"))
 	if err != nil {
 		return errors.New("invalid UM_TRUST_PROXY")
@@ -168,6 +179,44 @@ func poll(ctx context.Context, store *Store, api *API, interval time.Duration, c
 	}
 }
 
+var (
+	pingRetryDelay     = 2 * time.Second
+	networkCheckTarget = "1.1.1.1:443"
+)
+
+// pingWithRetry confirms a failure once, so a single lost packet is not an outage.
+func pingWithRetry(ctx context.Context, host string, port int, private bool) (PingResult, error) {
+	attempt := func() (PingResult, error) {
+		pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return Ping(pingCtx, host, port, private)
+	}
+	result, err := attempt()
+	if err == nil || errors.Is(err, ErrForbidden) {
+		return result, err
+	}
+	select {
+	case <-ctx.Done():
+		return result, err
+	case <-time.After(pingRetryDelay):
+	}
+	return attempt()
+}
+
+// networkUp tells an outage of the monitor itself from an outage of every server.
+func networkUp(ctx context.Context) bool {
+	if networkCheckTarget == "off" {
+		return true
+	}
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", networkCheckTarget)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
 func pollOnce(ctx context.Context, store *Store, api *API, concurrency, retention int, private bool) error {
 	conn, err := store.pool.Acquire(ctx)
 	if err != nil {
@@ -192,6 +241,17 @@ func pollOnce(ctx context.Context, store *Store, api *API, concurrency, retentio
 	if err != nil {
 		return err
 	}
+	record := func(srv Server, result PingResult, online bool) {
+		recordCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		// Persistence failures never generate a fabricated offline observation.
+		if err := store.Record(recordCtx, srv, result, online); err != nil {
+			slog.Error("status persistence failed", "serverId", srv.ID, "error", err)
+		}
+	}
+	var mu sync.Mutex
+	var failed []Server
+	online := 0
 	jobs := make(chan Server)
 	var wg sync.WaitGroup
 	for i := 0; i < concurrency; i++ {
@@ -199,10 +259,8 @@ func pollOnce(ctx context.Context, store *Store, api *API, concurrency, retentio
 		go func() {
 			defer wg.Done()
 			for srv := range jobs {
-				pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				port, _ := strconv.Atoi(srv.Port)
-				result, pingErr := Ping(pingCtx, srv.IP, port, private)
-				cancel()
+				result, pingErr := pingWithRetry(ctx, srv.IP, port, private)
 				if ctx.Err() != nil {
 					return
 				}
@@ -210,12 +268,15 @@ func pollOnce(ctx context.Context, store *Store, api *API, concurrency, retentio
 					slog.Warn("target rejected", "serverId", srv.ID)
 					continue
 				}
-				recordCtx, recordCancel := context.WithTimeout(ctx, 5*time.Second)
-				// Persistence failures never generate a fabricated offline observation.
-				err := store.Record(recordCtx, srv, result, pingErr == nil)
-				recordCancel()
-				if err != nil {
-					slog.Error("status persistence failed", "serverId", srv.ID, "error", err)
+				mu.Lock()
+				if pingErr == nil {
+					online++
+				} else {
+					failed = append(failed, srv)
+				}
+				mu.Unlock()
+				if pingErr == nil {
+					record(srv, result, true)
 				}
 			}
 		}()
@@ -231,6 +292,13 @@ func pollOnce(ctx context.Context, store *Store, api *API, concurrency, retentio
 	}
 	close(jobs)
 	wg.Wait()
+	if len(failed) > 0 && online == 0 && !networkUp(ctx) {
+		slog.Warn("monitor has no network access; offline results discarded", "servers", len(failed))
+		failed = nil
+	}
+	for _, srv := range failed {
+		record(srv, PingResult{}, false)
+	}
 	api.Invalidate()
 	pruneCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

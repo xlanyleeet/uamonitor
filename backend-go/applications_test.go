@@ -100,9 +100,6 @@ func testAdmissionLifecycle(t *testing.T, store *Store) {
 	if w := send(app, key, true); w.Code != 200 {
 		t.Fatal("retry not idempotent", w.Code, w.Body.String())
 	}
-	if w := send(app, randomKey(), true); w.Code != 409 {
-		t.Fatal("pending duplicate accepted", w.Code)
-	}
 	app.Name = "Змінені дані"
 	if w := send(app, key, true); w.Code != 409 {
 		t.Fatal("key reused with changed payload", w.Code)
@@ -113,6 +110,7 @@ func testAdmissionLifecycle(t *testing.T, store *Store) {
 		t.Fatal("duplicate application", count)
 	}
 	attempts := 0
+	token := ""
 	a.client = &http.Client{Transport: admissionTransport(func(r *http.Request) (*http.Response, error) {
 		attempts++
 		if r.URL.Query().Get("with_components") != "true" || r.URL.Query().Get("wait") != "true" {
@@ -122,6 +120,11 @@ func testAdmissionLifecycle(t *testing.T, store *Store) {
 		json.NewDecoder(r.Body).Decode(&payload)
 		if !strings.Contains(string(payload["components"]), "/moderation/"+id) || !strings.Contains(string(payload["allowed_mentions"]), `"parse":[]`) {
 			t.Error("invalid message components or mentions")
+		}
+		if _, rest, ok := strings.Cut(string(payload["components"]), "/moderation/"+id+"#"); ok {
+			token = rest[:64]
+		} else {
+			t.Error("token is not in the fragment")
 		}
 		code := 500
 		if attempts > 1 {
@@ -145,12 +148,30 @@ func testAdmissionLifecycle(t *testing.T, store *Store) {
 	if !delivered || attempts != 2 {
 		t.Fatal("delivery retry failed")
 	}
-	var token string
-	store.pool.QueryRow(ctx, `SELECT token FROM applications WHERE id=$1`, id).Scan(&token)
+	if a.failing.Load() {
+		t.Fatal("recovered delivery still reported as failing")
+	}
+	var storedToken, storedKey string
+	store.pool.QueryRow(ctx, `SELECT token,request_key FROM applications WHERE id=$1`, id).Scan(&storedToken, &storedKey)
+	if storedToken != secretHash(token) || storedKey != secretHash(key) {
+		t.Fatal("access keys stored in clear text")
+	}
+	shell := httptest.NewRecorder()
+	handler.ServeHTTP(shell, httptest.NewRequest("GET", "/moderation/"+id, nil))
+	if shell.Code != 200 || strings.Contains(shell.Body.String(), app.Contact) || !strings.Contains(shell.Header().Get("Content-Security-Policy"), "script-src 'nonce-") {
+		t.Fatal("opening page", shell.Code)
+	}
+	openRequest := httptest.NewRequest("POST", "/moderation/"+id, strings.NewReader("token="+token))
+	openRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	opened := httptest.NewRecorder()
+	handler.ServeHTTP(opened, openRequest)
+	if opened.Code != 200 || !strings.Contains(opened.Body.String(), app.Contact) || !strings.Contains(opened.Body.String(), "pending") {
+		t.Fatal("POST without a decision must only open the page", opened.Code)
+	}
 	path := "/moderation/" + id + "?token=" + token + "&action=approve"
 	get := httptest.NewRecorder()
 	handler.ServeHTTP(get, httptest.NewRequest("GET", path, nil))
-	if get.Code != 200 || get.Header().Get("Cache-Control") != "no-store" {
+	if get.Code != 200 || get.Header().Get("Cache-Control") != "no-store" || get.Header().Get("Referrer-Policy") != "same-origin" {
 		t.Fatal("moderation page", get.Code)
 	}
 	store.pool.QueryRow(ctx, `SELECT count(*) FROM servers WHERE ip='admissions.example.net'`).Scan(&count)
@@ -222,15 +243,98 @@ func testAdmissionLifecycle(t *testing.T, store *Store) {
 		t.Fatal("rejected server published")
 	}
 	app.Host = "third.example.net"
-	w = send(app, randomKey(), true)
+	thirdKey := randomKey()
+	w = send(app, thirdKey, true)
 	if w.Code != 201 {
 		t.Fatal("third submission", w.Code, w.Body.String())
 	}
+	json.Unmarshal(w.Body.Bytes(), &receipt)
+	thirdID := receipt["id"]
 	app.Host = "fourth.example.net"
 	if w := send(app, randomKey(), true); w.Code != 429 {
 		t.Fatal("hourly rate limit failed", w.Code, w.Body.String())
 	}
+	// Expired pending applications unblock re-submission and report expired status.
+	store.pool.Exec(ctx, `DELETE FROM application_limits`)
+	store.pool.Exec(ctx, `UPDATE applications SET created_at=now()-interval '31 days' WHERE id=$1`, thirdID)
+	w = readStatus(thirdID, thirdKey)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"expired"`) {
+		t.Fatal("expired status not reported", w.Code, w.Body.String())
+	}
+	store.pool.QueryRow(ctx, `SELECT token FROM applications WHERE id=$1`, thirdID).Scan(&token)
+	expiredMod := httptest.NewRecorder()
+	handler.ServeHTTP(expiredMod, httptest.NewRequest("GET", "/moderation/"+thirdID+"?token="+token, nil))
+	if expiredMod.Code != 410 {
+		t.Fatal("expired moderation link did not return 410", expiredMod.Code)
+	}
+	store.pool.QueryRow(ctx, `SELECT status FROM applications WHERE id=$1`, thirdID).Scan(&status)
+	if status != "expired" {
+		t.Fatal("moderation link did not expire pending application", status)
+	}
+	app.Host = "third.example.net"
+	w = send(app, randomKey(), true)
+	if w.Code != 201 {
+		t.Fatal("resubmission after expiry failed", w.Code, w.Body.String())
+	}
+	json.Unmarshal(w.Body.Bytes(), &receipt)
+	reappliedID := receipt["id"]
+	store.pool.Exec(ctx, `UPDATE applications SET created_at=now()-interval '31 days' WHERE id=$1`, reappliedID)
+	w = send(app, randomKey(), true)
+	if w.Code != 201 {
+		t.Fatal("atomic expiry inside submit failed", w.Code, w.Body.String())
+	}
+	store.pool.QueryRow(ctx, `SELECT status FROM applications WHERE id=$1`, reappliedID).Scan(&status)
+	if status != "expired" {
+		t.Fatal("stale pending application was not expired on resubmit", status)
+	}
+	// Competing applications: the first one cannot block the owner, approval closes the rest.
+	store.pool.Exec(ctx, `DELETE FROM application_limits`)
+	app = applicationFixture()
+	app.Host, app.Community = "competing.example.net", "https://discord.gg/abc123"
+	var rivals [2]string
+	var rivalKeys [2]string
+	for i := range rivals {
+		rivalKeys[i] = randomKey()
+		w = send(app, rivalKeys[i], true)
+		if w.Code != 201 {
+			t.Fatal("competing application blocked", w.Code, w.Body.String())
+		}
+		json.Unmarshal(w.Body.Bytes(), &receipt)
+		rivals[i] = receipt["id"]
+	}
+	id = rivals[1]
+	store.pool.QueryRow(ctx, `SELECT token FROM applications WHERE id=$1`, id).Scan(&token)
+	get = httptest.NewRecorder()
+	handler.ServeHTTP(get, httptest.NewRequest("GET", "/moderation/"+id+"?token="+token, nil))
+	if !strings.Contains(get.Body.String(), "подано ще заявок: 1") {
+		t.Fatal("moderator not warned about competing applications")
+	}
+	cookie = get.Result().Cookies()[0]
+	if w := decide("approve", "", true); w.Code != 200 {
+		t.Fatal("competing approval", w.Code, w.Body.String())
+	}
+	if w := readStatus(rivals[0], rivalKeys[0]); !strings.Contains(w.Body.String(), `"status":"rejected"`) {
+		t.Fatal("competing application left open", w.Body.String())
+	}
+	var discord string
+	store.pool.QueryRow(ctx, `SELECT discord FROM servers WHERE ip='competing.example.net'`).Scan(&discord)
+	if discord != "abc123" {
+		t.Fatal("community link not published", discord)
+	}
+	// Private contacts are erased only when a retention period is configured.
+	store.pool.Exec(ctx, `UPDATE applications SET decided_at=now()-interval '91 days' WHERE id=$1`, id)
+	contacts := func() (n int) {
+		store.pool.QueryRow(ctx, `SELECT count(*) FROM applications WHERE payload ? 'contact' AND host='competing.example.net'`).Scan(&n)
+		return
+	}
+	if e = a.eraseContacts(ctx); e != nil || contacts() != 2 {
+		t.Fatal("contacts erased without a configured period", e)
+	}
+	a.retentionDays = 90
+	if e = a.eraseContacts(ctx); e != nil || contacts() != 1 {
+		t.Fatal("only expired contacts must be erased", e, contacts())
+	}
 	// Remove only this test's records before the existing lifecycle checks.
-	store.pool.Exec(ctx, `DELETE FROM applications WHERE host IN ('admissions.example.net','reject.example.net','third.example.net')`)
-	store.pool.Exec(ctx, `DELETE FROM servers WHERE ip='admissions.example.net'`)
+	store.pool.Exec(ctx, `DELETE FROM applications WHERE host IN ('admissions.example.net','reject.example.net','third.example.net','competing.example.net')`)
+	store.pool.Exec(ctx, `DELETE FROM servers WHERE ip IN ('admissions.example.net','competing.example.net')`)
 }

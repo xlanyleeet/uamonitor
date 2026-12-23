@@ -6,7 +6,7 @@
   let result: {id:string;status:string;reason:string;serverID:number|null}|null=null;
   let key='';
   let id='';
-  const labels: Record<string,string>={pending:'Очікує перевірки',approved:'Заявку схвалено',rejected:'Заявку відхилено'};
+  const labels: Record<string,string>={pending:'Очікує перевірки',approved:'Заявку схвалено',rejected:'Заявку відхилено',expired:'Термін розгляду минув'};
   async function refresh() {
     busy=true;message='';
     try {
@@ -25,6 +25,7 @@
   <div class="application-status-content" aria-live="polite" aria-busy={busy}>
     {#if result}<h2>{labels[result.status] || 'Статус недоступний'}</h2><p class="small muted">Номер заявки: <code>{result.id}</code></p>
       {#if result.status==='pending'}<p>Модератор перевірить дані та за потреби зв’яжеться з вами через вказаний у заявці контакт.</p>{/if}
+      {#if result.status==='expired'}<p>Заявку не було розглянуто протягом 30 днів, тому її автоматично закрито. Ви можете подати заявку повторно.</p><a class="button button-primary" href="/add-server">Подати заявку знову<Icon name="chevron" size={16} /></a>{/if}
       {#if result.reason}<h2>Пояснення модератора</h2><p class="application-decision-reason">{result.reason}</p>{/if}
       {#if result.status==='approved' && result.serverID}<a class="button button-primary" href={'/server/'+result.serverID}>До сервера<Icon name="chevron" size={16} /></a>{/if}
     {:else if busy}<p>Отримуємо статус…</p>{/if}

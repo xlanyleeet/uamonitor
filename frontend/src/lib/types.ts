@@ -1,4 +1,4 @@
-export interface Status { date: string; isOnline: boolean; onlineCount: number | null; maxOnline: number | null; version: string | null; }
+export interface Status { date: string; isOnline: boolean; onlineCount: number | null; maxOnline: number | null; version: string | null; staleAfterSeconds?: number; }
 export interface GraphPointData { isOnline: boolean; onlineCount: number; date: string; }
 export interface GraphServer { id: number; data: GraphPointData[]; }
 export interface Server {

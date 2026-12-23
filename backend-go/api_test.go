@@ -19,6 +19,12 @@ func (f *fakeRepo) Ready(context.Context) error {
 	}
 	return nil
 }
+func (f *fakeRepo) Icon(_ context.Context, id int) (string, error) {
+	if id == 1 {
+		return iconPrefix + "iVBORw0KGgo=", nil
+	}
+	return "", nil
+}
 func (f *fakeRepo) Servers(_ context.Context, id int) ([]Server, error) {
 	f.calls.Add(1)
 	if f.fail {

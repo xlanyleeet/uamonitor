@@ -9,6 +9,12 @@ x-backend: &backend
     UM_TRUST_PROXY: "true"
     UM_DISCORD_WEBHOOK_URL: ${UM_DISCORD_WEBHOOK_URL:-}
     UM_PUBLIC_URL: ${UM_PUBLIC_URL:-}
+    UM_TURNSTILE_SITE_KEY: ${UM_TURNSTILE_SITE_KEY:-}
+    UM_TURNSTILE_SECRET: ${UM_TURNSTILE_SECRET:-}
+    UM_APPLICATION_RETENTION_DAYS: ${UM_APPLICATION_RETENTION_DAYS:-0}
+    UM_NETWORK_CHECK: ${UM_NETWORK_CHECK:-1.1.1.1:443}
+  # "data" reaches the database only; polling and Discord need the default network.
+  networks: [default, data]
   read_only: true
   tmpfs: [/tmp:size=16m]
   cap_drop: [ALL]
@@ -22,6 +28,7 @@ services:
       POSTGRES_PASSWORD: ${UM_DB_PASSWORD:?Set UM_DB_PASSWORD in .env}
     volumes:
       - database:/var/lib/postgresql/data
+    networks: [data]
     healthcheck:
       test: [CMD-SHELL, "pg_isready -U uamonitor -d uamonitor"]
       interval: 5s
@@ -82,5 +89,8 @@ services:
       frontend:
         condition: service_healthy
     restart: unless-stopped
+networks:
+  data:
+    internal: true
 volumes:
   database:

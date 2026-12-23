@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 var ErrForbidden = errors.New("target address is forbidden")
@@ -71,12 +72,13 @@ func publicAddress(ip netip.Addr) bool {
 	return true
 }
 
+const iconPrefix = "data:image/png;base64,"
+
 func validIcon(icon string) bool {
-	const prefix = "data:image/png;base64,"
-	if !strings.HasPrefix(icon, prefix) || len(icon) > 65536 {
+	if !strings.HasPrefix(icon, iconPrefix) || len(icon) > 65536 {
 		return false
 	}
-	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(icon, prefix))
+	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(icon, iconPrefix))
 	return err == nil && len(data) >= 8 && bytes.Equal(data[:8], []byte{137, 80, 78, 71, 13, 10, 26, 10})
 }
 
@@ -220,9 +222,16 @@ func queryStatus(conn net.Conn, host string, port int) (PingResult, error) {
 	if reply.Players.Online < 0 || reply.Players.Max < 0 || reply.Players.Online > 2147483647 || reply.Players.Max > 2147483647 || len(reply.Version.Name) > 1024 {
 		return PingResult{}, errors.New("invalid status values")
 	}
+	// PostgreSQL text cannot hold NUL, and control characters have no place in the UI.
+	version := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, reply.Version.Name)
 	icon := ""
 	if validIcon(reply.Favicon) {
 		icon = reply.Favicon
 	}
-	return PingResult{reply.Players.Online, reply.Players.Max, reply.Version.Name, icon}, nil
+	return PingResult{reply.Players.Online, reply.Players.Max, version, icon}, nil
 }

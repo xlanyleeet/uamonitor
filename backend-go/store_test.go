@@ -47,6 +47,14 @@ func TestPostgresLifecycle(t *testing.T) {
 	if err = store.Migrate(ctx); err != nil {
 		t.Fatal("migration not idempotent", err)
 	}
+	if err = store.Ready(ctx); err != nil {
+		t.Fatal("ready after migration", err)
+	}
+	pool.Exec(ctx, `UPDATE schema_migrations SET name='held' WHERE name LIKE '004%'`)
+	if store.Ready(ctx) == nil {
+		t.Fatal("ready with a missing migration")
+	}
+	pool.Exec(ctx, `UPDATE schema_migrations SET name='004_admission_hardening.sql' WHERE name='held'`)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	t.Run("applications", func(t *testing.T) { testAdmissionLifecycle(t, store) })
 	if err != nil {
@@ -113,6 +121,27 @@ func TestPostgresLifecycle(t *testing.T) {
 	if err = pool.QueryRow(ctx, `SELECT count(*) FROM statuses`).Scan(&count); err != nil || count != 1 {
 		t.Fatal("partial observation persisted", count, err)
 	}
+	// An unreachable server: recorded offline only while the monitor itself has network.
+	pingRetryDelay = time.Millisecond
+	closed, _ := net.Listen("tcp", "127.0.0.1:0")
+	closedAddress := closed.Addr().String()
+	closed.Close()
+	_, closedPort, _ := net.SplitHostPort(closedAddress)
+	pool.Exec(ctx, `UPDATE servers SET port=$1::integer WHERE id=1`, closedPort)
+	for _, step := range []struct {
+		target string
+		want   int
+	}{{closedAddress, 1}, {listener.Addr().String(), 2}} {
+		networkCheckTarget = step.target
+		if err = pollOnce(ctx, store, NewAPI(store), 2, 30, true); err != nil {
+			t.Fatal(err)
+		}
+		if err = pool.QueryRow(ctx, `SELECT count(*) FROM statuses`).Scan(&count); err != nil || count != step.want {
+			t.Fatal("offline recording", step.target, count, err)
+		}
+	}
+	pool.Exec(ctx, `DELETE FROM statuses WHERE NOT is_online`)
+	pool.Exec(ctx, `UPDATE servers SET port=$1::integer WHERE id=1`, port)
 	// A second replica must respect the distributed poll lock.
 	lock, err := pool.Acquire(ctx)
 	if err != nil {

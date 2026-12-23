@@ -3,7 +3,7 @@ export type ServerState = 'online' | 'offline' | 'stale' | 'unknown';
 export const stateLabel: Record<ServerState, string> = { online: 'Онлайн', offline: 'Офлайн', stale: 'Застарілі дані', unknown: 'Ще не перевірено' };
 export function serverState(status: Status | undefined, now = Date.now()): ServerState {
   if (!status) return 'unknown';
-  if (now - Date.parse(status.date) > 20 * 60000) return 'stale';
+  if (now - Date.parse(status.date) > (status.staleAfterSeconds ?? 1200) * 1000) return 'stale';
   return status.isOnline ? 'online' : 'offline';
 }
 export function address(server: Pick<Server, 'ip' | 'port'>): string {
@@ -11,7 +11,7 @@ export function address(server: Pick<Server, 'ip' | 'port'>): string {
   return host + (server.port === '25565' ? '' : ':' + server.port);
 }
 export function iconURL(icon: string | null): string {
-  return icon?.startsWith('data:image/png;base64,') && icon.length <= 65536 ? icon : '/favicon.png';
+  return icon?.startsWith('/icons/') ? icon : '/favicon.png';
 }
 export function httpURL(value: string | null): string | null {
   if (!value) return null;
