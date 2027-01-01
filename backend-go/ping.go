@@ -23,6 +23,8 @@ var ErrForbidden = errors.New("target address is forbidden")
 type PingResult struct {
 	Online, Max   int
 	Version, Icon string
+	// Why an offline observation failed; see failureReason.
+	Failure string
 }
 
 func safeURL(raw string) bool {
@@ -233,5 +235,5 @@ func queryStatus(conn net.Conn, host string, port int) (PingResult, error) {
 	if validIcon(reply.Favicon) {
 		icon = reply.Favicon
 	}
-	return PingResult{reply.Players.Online, reply.Players.Max, version, icon}, nil
+	return PingResult{Online: reply.Players.Online, Max: reply.Players.Max, Version: version, Icon: icon}, nil
 }
