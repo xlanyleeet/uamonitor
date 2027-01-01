@@ -1,6 +1,6 @@
 import { writable } from 'svelte/store';
 import type { Status } from './types.ts';
-export interface User { id: string; username: string; name: string; admin: boolean; }
+export interface User { id: string; username: string; name: string; admin: boolean; mainAdmin: boolean; }
 export interface Me { enabled: boolean; user: User | null; }
 export interface ManagedServer {
   id: number; name: string; description: string; link: string; telegram: string; discord: string; youtube: string;

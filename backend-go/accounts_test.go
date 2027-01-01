@@ -220,6 +220,22 @@ func testAccountsLifecycle(t *testing.T, store *Store) {
 	expect(call("DELETE", adminPath, owner, nil), 403)
 	expect(call("DELETE", adminPath, admin, nil), 200)
 
+	// A main administrator adds another one, who cannot pass the rights on.
+	const admins = "/api/admin/admins/"
+	expect(call("PUT", admins+"800002", owner, nil), 403)
+	expect(call("PUT", admins+"someone", admin, nil), 400)
+	expect(call("PUT", admins+"800002", admin, nil), 200)
+	expect(call("PUT", admins+"800002", admin, nil), 409)
+	expect(call("PUT", admins+"900001", admin, nil), 409)
+	if w := expect(call("GET", "/api/admin/admins", stranger, nil), 200); !strings.Contains(w.Body.String(), `"id":"900001","username":"user900001","name":"user900001","main":true`) || !strings.Contains(w.Body.String(), `"addedBy":"@user900001"`) {
+		t.Fatal(w.Body.String())
+	}
+	expect(call("PUT", admins+"800001", stranger, nil), 403)
+	expect(call("DELETE", admins+"800002", stranger, nil), 403)
+	expect(call("DELETE", admins+"900001", admin, nil), 409)
+	expect(call("DELETE", admins+"800002", admin, nil), 200)
+	expect(call("GET", "/api/admin/servers", stranger, nil), 403)
+
 	// Signing out ends the session on the server, and an expired one is refused.
 	expect(call("POST", "/api/auth/logout", owner, nil), 200)
 	expect(call("GET", "/api/me/servers", owner, nil), 401)

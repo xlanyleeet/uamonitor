@@ -7,7 +7,12 @@
   interface AdminApplication { id: string; payload: Record<string, string>; status: string; reason: string; serverID: number | null; createdAt: string; decidedAt: string | null; applicant: string; decidedBy: string; competing: number; }
   let applications: AdminApplication[] = [];
   let servers: ManagedServer[] = [];
-  let tab: 'applications' | 'servers' = 'applications';
+  interface Admin { id: string; username: string; name: string; main: boolean; addedBy: string; }
+  let admins: Admin[] = [];
+  let newAdmin = '';
+  let adminMessage = '';
+  let confirmRemove = '';
+  let tab: 'applications' | 'servers' | 'admins' = 'applications';
   let loaded = false;
   let busy = '';
   let message = '';
@@ -22,8 +27,8 @@
   ] as [string, string][]).filter(([, value]) => value);
   async function load() {
     try {
-      const [a, s] = await Promise.all([request<{ applications: AdminApplication[] }>('admin/applications'), request<{ servers: ManagedServer[] }>('admin/servers')]);
-      applications = a.applications; servers = s.servers; loaded = true; message = '';
+      const [a, s, d] = await Promise.all([request<{ applications: AdminApplication[] }>('admin/applications'), request<{ servers: ManagedServer[] }>('admin/servers'), request<{ admins: Admin[] }>('admin/admins')]);
+      applications = a.applications; servers = s.servers; admins = d.admins; loaded = true; message = '';
     } catch (error) { message = error instanceof Error ? error.message : ''; }
   }
   async function decide(id: string, decision: 'approve' | 'reject') {
@@ -33,6 +38,13 @@
     try { await request('admin/applications/' + id, 'POST', { decision, reason }); await load(); }
     catch (error) { errors = { ...errors, [id]: error instanceof Error ? error.message : '' }; }
     finally { busy = ''; }
+  }
+  async function changeAdmin(id: string, method: 'PUT' | 'DELETE') {
+    if (busy) return;
+    busy = id; adminMessage = '';
+    try { await request('admin/admins/' + encodeURIComponent(id), method); if (method === 'PUT') newAdmin = ''; adminMessage = method === 'PUT' ? 'Адміністратора додано.' : 'Адміністратора прибрано.'; await load(); }
+    catch (error) { adminMessage = error instanceof Error ? error.message : ''; }
+    finally { busy = ''; confirmRemove = ''; }
   }
   onMount(async () => {
     await loadMe();
@@ -54,7 +66,7 @@
 {#if $me && !$me.user}<LoginPanel next="/admin" />
 {:else if $me?.user && !$me.user.admin}<section class="panel login-panel"><h2>Немає доступу</h2><p class="muted">Цей розділ лише для адміністраторів моніторингу. Ваш Discord ID: <code>{$me.user.id}</code></p><a class="button" href="/account">До моїх серверів</a></section>
 {:else if loaded}
-  <div class="admin-tabs"><button class="button" class:button-primary={tab==='applications'} aria-pressed={tab==='applications'} on:click={() => tab='applications'}>Заявки · {pending.length}</button><button class="button" class:button-primary={tab==='servers'} aria-pressed={tab==='servers'} on:click={() => tab='servers'}>Сервери · {servers.length}</button></div>
+  <div class="admin-tabs"><button class="button" class:button-primary={tab==='applications'} aria-pressed={tab==='applications'} on:click={() => tab='applications'}>Заявки · {pending.length}</button><button class="button" class:button-primary={tab==='servers'} aria-pressed={tab==='servers'} on:click={() => tab='servers'}>Сервери · {servers.length}</button><button class="button" class:button-primary={tab==='admins'} aria-pressed={tab==='admins'} on:click={() => tab='admins'}>Адміни · {admins.length}</button></div>
   {#if tab==='applications'}
     <section class="account-section" aria-label="Нові заявки">
       {#each pending as a (a.id)}<article class="panel admin-application" id={a.id}>
@@ -67,6 +79,16 @@
       </article>{:else}<p class="muted">Нових заявок немає.</p>{/each}
     </section>
     {#if decided.length}<section class="account-section"><h2>Останні рішення</h2>{#each decided as a (a.id)}<article class="panel account-application"><div><h3>{a.payload.name}</h3><p class="small muted">{a.payload.host}:{a.payload.port}{a.decidedAt ? ' · '+timeLabel(a.decidedAt,true) : ''}{a.decidedBy ? ' · вирішив(-ла) '+a.decidedBy : ''}</p></div><span class="tag">{applicationLabel[a.status] || a.status}</span>{#if a.reason}<p class="application-decision-reason">{a.reason}</p>{/if}</article>{/each}</section>{/if}
+  {:else if tab==='admins'}
+    <section class="account-section" aria-label="Адміністратори">
+      {#if $me?.user?.mainAdmin}<form class="panel admin-add" on:submit|preventDefault={() => changeAdmin(newAdmin.trim(),'PUT')}>
+        <label class="application-field">Discord ID нового адміністратора<input bind:value={newAdmin} required inputmode="numeric" pattern="\s*[0-9]+\s*" maxlength="24" placeholder="Лише цифри" /><small>Людина побачить свій ID на сайті: увійти й відкрити «Кабінет». Права діють одразу.</small></label>
+        <button class="button button-primary" type="submit" disabled={!!busy}>Додати адміністратора</button>
+      </form>{:else}<p class="small muted">Змінювати список можуть лише головні адміністратори.</p>{/if}
+      {#if adminMessage}<p class="application-message" role="status">{adminMessage}</p>{/if}
+      {#each admins as a (a.id)}<article class="panel account-application"><div><h3>{a.name || 'Ще не входив(-ла)'}</h3><p class="small muted">{a.username ? '@'+a.username+' · ' : ''}{a.id}{a.addedBy && !a.main ? ' · додано: '+a.addedBy : ''}</p></div>
+        {#if a.main}<span class="tag">Головний</span>{:else if $me?.user?.mainAdmin}<div class="managed-actions">{#if confirmRemove===a.id}<button class="button button-danger" disabled={!!busy} on:click={() => changeAdmin(a.id,'DELETE')}>Так, прибрати</button><button class="button" on:click={() => confirmRemove=''}>Ні</button>{:else}<button class="button button-danger" disabled={!!busy} on:click={() => confirmRemove=a.id}>Прибрати</button>{/if}</div>{/if}</article>{/each}
+    </section>
   {:else}
     <section class="account-section" aria-label="Усі сервери">
       <label class="application-field">Пошук<input type="search" bind:value={query} placeholder="Назва, адреса або власник" /></label>

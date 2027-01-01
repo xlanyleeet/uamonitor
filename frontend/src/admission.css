@@ -137,3 +137,5 @@
 .admin-application .application-field,.managed-server .application-message,.admin-application .application-message { margin:0; }
 @media(max-width:760px) { .admin-application dl>div { grid-template-columns:1fr; gap:4px; } }
 .managed-form .managed-actions { margin-top:18px; }
+.admin-add { display:grid; justify-items:start; }
+.admin-add .application-field { width:100%; }

@@ -33,7 +33,7 @@
   $: open = applications.filter(a => a.status !== 'approved' || !servers.some(s => s.id === a.serverID));
 </script>
 <svelte:head><title>Мої сервери — UAMonitor</title><meta name="robots" content="noindex" /></svelte:head>
-<section class="account-heading"><div><p class="eyebrow">ОСОБИСТИЙ КАБІНЕТ</p><h1>Мої сервери</h1>{#if $me?.user}<p class="muted">Ви ввійшли як {$me.user.name} <span class="small">@{$me.user.username}</span></p>{/if}</div>
+<section class="account-heading"><div><p class="eyebrow">ОСОБИСТИЙ КАБІНЕТ</p><h1>Мої сервери</h1>{#if $me?.user}<p class="muted">Ви ввійшли як {$me.user.name} <span class="small">@{$me.user.username} · ID {$me.user.id}</span></p>{/if}</div>
   {#if $me?.user}<div class="managed-actions">{#if $me.user.admin}<a class="button" href="/admin">Адмінка</a>{/if}<button class="button" on:click={logout}>Вийти</button></div>{/if}</section>
 {#if notice}<p class="notice" role="status">{notice}</p>{/if}
 {#if message}<p class="notice" role="status">{message}</p>{/if}

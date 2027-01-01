@@ -38,6 +38,8 @@ type User struct {
 	Username string `json:"username"`
 	Name     string `json:"name"`
 	Admin    bool   `json:"admin"`
+	// Listed in UM_ADMIN_DISCORD_IDS: may manage other administrators.
+	MainAdmin bool `json:"mainAdmin"`
 }
 
 // newAccounts returns nil when sign-in is not configured.
@@ -96,6 +98,9 @@ func (a *Accounts) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/servers", a.adminOnly(a.servers))
 	mux.HandleFunc("PUT /api/admin/servers/{id}", a.adminOnly(a.updateServer))
 	mux.HandleFunc("DELETE /api/admin/servers/{id}", a.adminOnly(a.deleteServer))
+	mux.HandleFunc("GET /api/admin/admins", a.adminOnly(a.listAdmins))
+	mux.HandleFunc("PUT /api/admin/admins/{id}", a.mainAdminOnly(a.addAdmin))
+	mux.HandleFunc("DELETE /api/admin/admins/{id}", a.mainAdminOnly(a.removeAdmin))
 }
 
 // me works without configured sign-in too, so the page knows whether to offer it.
@@ -122,7 +127,7 @@ func (a *Accounts) current(r *http.Request) (*User, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	var user User
-	err = a.store.pool.QueryRow(ctx, `SELECT u.discord_id,u.username,u.display_name FROM sessions s JOIN users u USING (discord_id) WHERE s.token_hash=$1 AND s.expires_at>now()`, secretHash(cookie.Value)).Scan(&user.ID, &user.Username, &user.Name)
+	err = a.store.pool.QueryRow(ctx, `SELECT u.discord_id,u.username,u.display_name,EXISTS(SELECT 1 FROM admins a WHERE a.discord_id=u.discord_id) FROM sessions s JOIN users u USING (discord_id) WHERE s.token_hash=$1 AND s.expires_at>now()`, secretHash(cookie.Value)).Scan(&user.ID, &user.Username, &user.Name, &user.Admin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -130,7 +135,8 @@ func (a *Accounts) current(r *http.Request) (*User, error) {
 		slog.Error("session query", "error", err)
 		return nil, err
 	}
-	user.Admin = a.admins[user.ID]
+	user.MainAdmin = a.admins[user.ID]
+	user.Admin = user.Admin || user.MainAdmin
 	return &user, nil
 }
 
@@ -159,6 +165,17 @@ func (a *Accounts) adminOnly(next func(http.ResponseWriter, *http.Request, *User
 	return a.signedIn(func(w http.ResponseWriter, r *http.Request, user *User) {
 		if !user.Admin {
 			apiError(w, 403, "Розділ доступний лише адміністраторам.")
+			return
+		}
+		next(w, r, user)
+	})
+}
+
+// Only main administrators change the list, so an added one cannot pass the rights on.
+func (a *Accounts) mainAdminOnly(next func(http.ResponseWriter, *http.Request, *User)) http.HandlerFunc {
+	return a.adminOnly(func(w http.ResponseWriter, r *http.Request, user *User) {
+		if !user.MainAdmin {
+			apiError(w, 403, "Змінювати список можуть лише головні адміністратори.")
 			return
 		}
 		next(w, r, user)
@@ -618,4 +635,80 @@ func (a *Accounts) decide(w http.ResponseWriter, r *http.Request, user *User) {
 		slog.Info("application decided", "application", r.PathValue("id"), "status", status, "discordId", user.ID)
 		writeJSON(w, 200, map[string]string{"status": status})
 	}
+}
+
+func (a *Accounts) listAdmins(w http.ResponseWriter, r *http.Request, _ *User) {
+	type admin struct {
+		ID       string `json:"id"`
+		Username string `json:"username"`
+		Name     string `json:"name"`
+		Main     bool   `json:"main"`
+		AddedBy  string `json:"addedBy"`
+	}
+	main := make([]string, 0, len(a.admins))
+	for id := range a.admins {
+		main = append(main, id)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	rows, err := a.store.pool.Query(ctx, `SELECT i.id,COALESCE(u.username,''),COALESCE(u.display_name,''),i.id=ANY($1),COALESCE('@'||b.username,s.added_by,'')
+ FROM (SELECT unnest($1::text[]) AS id UNION SELECT discord_id FROM admins) i
+ LEFT JOIN admins s ON s.discord_id=i.id LEFT JOIN users u ON u.discord_id=i.id LEFT JOIN users b ON b.discord_id=s.added_by
+ ORDER BY 4 DESC,s.added_at,i.id`, main)
+	if err != nil {
+		storageError(w, "admins query", err)
+		return
+	}
+	admins, err := pgx.CollectRows(rows, pgx.RowToStructByPos[admin])
+	if err != nil {
+		storageError(w, "admins query", err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"admins": admins})
+}
+
+func (a *Accounts) addAdmin(w http.ResponseWriter, r *http.Request, user *User) {
+	id := r.PathValue("id")
+	if !discordID.MatchString(id) {
+		apiError(w, 400, "Discord ID складається лише з цифр.")
+		return
+	}
+	if a.admins[id] {
+		apiError(w, 409, "Ця людина вже є головним адміністратором.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	tag, err := a.store.pool.Exec(ctx, `INSERT INTO admins(discord_id,added_by) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, user.ID)
+	if err != nil {
+		storageError(w, "admin insert", err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		apiError(w, 409, "Ця людина вже є адміністратором.")
+		return
+	}
+	slog.Info("admin added", "adminId", id, "discordId", user.ID)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+func (a *Accounts) removeAdmin(w http.ResponseWriter, r *http.Request, user *User) {
+	id := r.PathValue("id")
+	if a.admins[id] {
+		apiError(w, 409, "Головного адміністратора можна прибрати лише в налаштуваннях сервера.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	tag, err := a.store.pool.Exec(ctx, `DELETE FROM admins WHERE discord_id=$1`, id)
+	if err != nil {
+		storageError(w, "admin delete", err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		apiError(w, 404, "Адміністратора не знайдено.")
+		return
+	}
+	slog.Info("admin removed", "adminId", id, "discordId", user.ID)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
