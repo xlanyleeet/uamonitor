@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Application struct {
@@ -52,7 +53,6 @@ type Application struct {
 }
 
 func (a *Application) validate() error {
-	a.Host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(a.Host), "."))
 	a.Name = strings.TrimSpace(a.Name)
 	fields := []struct {
 		value    string
@@ -73,33 +73,9 @@ func (a *Application) validate() error {
 			return errors.New("Приберіть недопустимі символи.")
 		}
 	}
-	port, err := strconv.Atoi(a.Port)
-	if err != nil || port < 1 || port > 65535 {
-		return errors.New("Некоректний порт.")
-	}
-	a.Port = strconv.Itoa(port)
-	if strings.ContainsAny(a.Host, " /\\:@?#\r\n\t") {
-		return errors.New("Вкажіть публічний домен або IPv4 без порту та шляху.")
-	}
-	if ip := net.ParseIP(a.Host); ip != nil {
-		address, _ := netip.AddrFromSlice(ip)
-		if !publicAddress(address.Unmap()) {
-			return errors.New("Потрібна публічна адреса сервера.")
-		}
-	} else {
-		if !strings.Contains(a.Host, ".") {
-			return errors.New("Потрібен повний домен сервера.")
-		}
-		for _, label := range strings.Split(a.Host, ".") {
-			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-				return errors.New("Некоректний домен.")
-			}
-			for _, c := range label {
-				if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
-					return errors.New("Використайте ASCII / punycode домен.")
-				}
-			}
-		}
+	var err error
+	if a.Host, a.Port, err = publicTarget(a.Host, a.Port); err != nil {
+		return err
 	}
 	for _, s := range []string{a.Community, a.Rules} {
 		if !applicationURL(s) {
@@ -122,6 +98,43 @@ func (a *Application) validate() error {
 		}
 	}
 	return nil
+}
+
+// publicTarget normalizes an address that the monitor will poll.
+func publicTarget(host, rawPort string) (string, string, error) {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	port, err := strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > 65535 {
+		return "", "", errors.New("Некоректний порт.")
+	}
+	rawPort = strconv.Itoa(port)
+	if len(host) == 0 || len(host) > 253 {
+		return "", "", errors.New("Вкажіть адресу сервера.")
+	}
+	if strings.ContainsAny(host, " /\\:@?#\r\n\t") {
+		return "", "", errors.New("Вкажіть публічний домен або IPv4 без порту та шляху.")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		address, _ := netip.AddrFromSlice(ip)
+		if !publicAddress(address.Unmap()) {
+			return "", "", errors.New("Потрібна публічна адреса сервера.")
+		}
+	} else {
+		if !strings.Contains(host, ".") {
+			return "", "", errors.New("Потрібен повний домен сервера.")
+		}
+		for _, label := range strings.Split(host, ".") {
+			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return "", "", errors.New("Некоректний домен.")
+			}
+			for _, c := range label {
+				if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+					return "", "", errors.New("Використайте ASCII / punycode домен.")
+				}
+			}
+		}
+	}
+	return host, rawPort, nil
 }
 func oneOf(s string, values ...string) bool {
 	for _, v := range values {
@@ -240,12 +253,16 @@ func newAdmission(store *Store, api *API, webhook, publicURL string) (*Admission
 	}
 	return a, nil
 }
+
+// Applications need somewhere to be reviewed: the Discord channel or the admin panel.
+func (a *Admission) enabled() bool { return a.webhook != "" || a.api.Accounts != nil }
+
 func (a *Admission) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/applications", a.submit)
 	mux.HandleFunc("GET /api/applications/{id}", a.applicationStatus)
 	mux.HandleFunc("GET /api/applications/config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, 200, map[string]any{"enabled": a.webhook != "", "turnstileSiteKey": a.turnstileSite})
+		writeJSON(w, 200, map[string]any{"enabled": a.enabled(), "turnstileSiteKey": a.turnstileSite})
 	})
 	mux.HandleFunc("GET /moderation/{id}", a.moderate)
 	mux.HandleFunc("POST /moderation/{id}", a.moderate)
@@ -282,13 +299,27 @@ func (a *Admission) applicationStatus(w http.ResponseWriter, r *http.Request) {
 }
 func (a *Admission) submit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if a.webhook == "" {
+	if !a.enabled() {
 		apiError(w, 503, "Приймання заявок ще не підключено. Спробуйте пізніше.")
 		return
 	}
 	if r.Header.Get("Origin") != a.publicURL {
 		apiError(w, 403, "Надсилайте заявку з офіційної сторінки.")
 		return
+	}
+	// With sign-in configured every new server gets an owner from the start.
+	var ownerID *string
+	if a.api.Accounts != nil {
+		user, e := a.api.Accounts.current(r)
+		if e != nil {
+			apiError(w, 503, "Сховище тимчасово недоступне.")
+			return
+		}
+		if user == nil {
+			apiError(w, 401, "Увійдіть через Discord, щоб надіслати заявку.")
+			return
+		}
+		ownerID = &user.ID
 	}
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		apiError(w, 415, "Потрібен JSON.")
@@ -407,7 +438,7 @@ func (a *Admission) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id = randomKey()[:24]
-	_, e = tx.Exec(ctx, `INSERT INTO applications(id,request_key,payload,host,port,token) VALUES($1,$2,$3,$4,$5,$6)`, id, secretHash(key), body, app.Host, port, randomKey())
+	_, e = tx.Exec(ctx, `INSERT INTO applications(id,request_key,payload,host,port,token,owner_id) VALUES($1,$2,$3,$4,$5,$6,$7)`, id, secretHash(key), body, app.Host, port, randomKey(), ownerID)
 	if e != nil {
 		apiError(w, 503, "Не вдалося зберегти заявку.")
 		return
@@ -446,7 +477,12 @@ func (a *Admission) deliver(ctx context.Context) error {
 	}
 	// The fragment is never sent to a server, so the token stays out of proxy logs.
 	link := a.publicURL + "/moderation/" + id + "#" + token
-	payload := map[string]any{"content": "Нова заявка до каталогу Ґрадієнту · " + id, "allowed_mentions": map[string]any{"parse": []string{}}, "embeds": []any{map[string]any{"title": app.Name, "description": app.Description, "color": 7506394, "fields": []any{map[string]any{"name": "Адреса", "value": app.Host + ":" + app.Port}, map[string]any{"name": "Версії · режими", "value": app.Versions + " · " + app.Modes}, map[string]any{"name": "Представник", "value": app.Owner + " (" + app.Role + ") · " + app.Channel + ": " + app.Contact}, map[string]any{"name": "Усі відповіді", "value": "Відкрийте приватну сторінку перевірки. Рішення потребує підтвердження."}}}}, "components": []any{map[string]any{"type": 1, "components": []any{map[string]any{"type": 2, "style": 5, "label": "Схвалити / перевірити", "url": link}, map[string]any{"type": 2, "style": 5, "label": "Відхилити", "url": link}}}}}
+	buttons := []any{map[string]any{"type": 2, "style": 5, "label": "Схвалити / перевірити", "url": link}, map[string]any{"type": 2, "style": 5, "label": "Відхилити", "url": link}}
+	if a.api.Accounts != nil {
+		// Only administrators can decide there, so a forwarded message gives no rights.
+		buttons = []any{map[string]any{"type": 2, "style": 5, "label": "Розглянути в адмінці", "url": a.publicURL + "/admin#" + id}}
+	}
+	payload := map[string]any{"content": "Нова заявка до каталогу Ґрадієнту · " + id, "allowed_mentions": map[string]any{"parse": []string{}}, "embeds": []any{map[string]any{"title": app.Name, "description": app.Description, "color": 7506394, "fields": []any{map[string]any{"name": "Адреса", "value": app.Host + ":" + app.Port}, map[string]any{"name": "Версії · режими", "value": app.Versions + " · " + app.Modes}, map[string]any{"name": "Представник", "value": app.Owner + " (" + app.Role + ") · " + app.Channel + ": " + app.Contact}, map[string]any{"name": "Усі відповіді", "value": "Відкрийте приватну сторінку перевірки. Рішення потребує підтвердження."}}}}, "components": []any{map[string]any{"type": 1, "components": buttons}}}
 	data, _ := json.Marshal(payload)
 	req, e := http.NewRequestWithContext(ctx, "POST", a.webhook+"?wait=true&with_components=true", bytes.NewReader(data))
 	if e != nil {
@@ -523,6 +559,70 @@ func (a *Admission) worker(ctx context.Context) {
 	}
 }
 
+const invalidDecision = "Для відмови вкажіть причину (5–1000 символів)."
+
+var errDecisionConflict = errors.New("server address is already in the catalog")
+
+func validDecision(action, reason string) bool {
+	n := utf8.RuneCountInString(reason)
+	return oneOf(action, "approve", "reject") && n <= 1000 && (action != "reject" || n >= 5) && !strings.ContainsRune(reason, 0)
+}
+
+// decide closes a pending application once; already reports that someone else did it earlier.
+func (a *Admission) decide(ctx context.Context, id, action, reason, by string) (status string, already bool, err error) {
+	tx, err := a.store.pool.Begin(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback(context.Background())
+	// Serializes decisions on competing applications for one address.
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(72621003)`); err != nil {
+		return "", false, err
+	}
+	var payload []byte
+	var owner *string
+	if err = tx.QueryRow(ctx, `SELECT status,payload,owner_id FROM applications WHERE id=$1 FOR UPDATE`, id).Scan(&status, &payload, &owner); err != nil {
+		return "", false, err
+	}
+	if status != "pending" {
+		return status, true, nil
+	}
+	var app Application
+	if err = json.Unmarshal(payload, &app); err != nil {
+		return "", false, err
+	}
+	// A decision can now precede Discord delivery, so the plain token must not outlive it.
+	const hashToken = `token=CASE WHEN token LIKE 'sha256:%' THEN token ELSE 'sha256:'||encode(sha256(convert_to(token,'UTF8')),'hex') END`
+	var serverID *int
+	status = "rejected"
+	if action == "approve" {
+		status = "approved"
+		port, _ := strconv.Atoi(app.Port)
+		var n int
+		link, discord, telegram := app.publicLinks()
+		err = tx.QueryRow(ctx, `INSERT INTO servers(name,ip,port,description,link,discord,telegram,owner_id) VALUES($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),$8) RETURNING id`, app.Name, app.Host, port, app.Description, link, discord, telegram, owner).Scan(&n)
+		var conflict *pgconn.PgError
+		if errors.As(err, &conflict) && conflict.Code == "23505" {
+			return "", false, errDecisionConflict
+		}
+		if err != nil {
+			return "", false, err
+		}
+		serverID = &n
+		if _, err = tx.Exec(ctx, `UPDATE applications SET status='rejected',reason='Сервер із цією адресою вже додано за іншою заявкою.',decided_at=now(),decided_by=NULLIF($4,''),`+hashToken+` WHERE status='pending' AND lower(host)=$1 AND port=$2 AND id<>$3`, app.Host, port, id, by); err != nil {
+			return "", false, err
+		}
+	}
+	if _, err = tx.Exec(ctx, `UPDATE applications SET status=$2,reason=$3,server_id=$4,decided_at=now(),decided_by=NULLIF($5,''),`+hashToken+` WHERE id=$1`, id, status, reason, serverID, by); err != nil {
+		return "", false, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return "", false, err
+	}
+	a.api.Invalidate()
+	return status, false, nil
+}
+
 func (a *Admission) moderate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
@@ -575,53 +675,23 @@ func (a *Admission) moderate(w http.ResponseWriter, r *http.Request) {
 		}
 		action := r.PostForm.Get("decision")
 		reason = strings.TrimSpace(r.PostForm.Get("reason"))
-		if !oneOf(action, "approve", "reject") || utf8.RuneCountInString(reason) > 1000 || action == "reject" && utf8.RuneCountInString(reason) < 5 {
-			message = "Для відмови вкажіть причину (5–1000 символів)."
+		if !validDecision(action, reason) {
+			message = invalidDecision
 		} else {
-			tx, err := a.store.pool.Begin(ctx)
-			if err != nil {
-				http.Error(w, "Сховище недоступне", 503)
+			result, already, err := a.decide(ctx, id, action, reason, "")
+			if errors.Is(err, errDecisionConflict) {
+				http.Error(w, "Не вдалося зберегти рішення. Можливо, сервер уже є в каталозі.", 409)
 				return
 			}
-			defer tx.Rollback(context.Background())
-			// Serializes decisions on competing applications for one address.
-			if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(72621003)`); err == nil {
-				err = tx.QueryRow(ctx, `SELECT status FROM applications WHERE id=$1 FOR UPDATE`, id).Scan(&status)
-			}
 			if err != nil {
-				http.Error(w, "Сховище недоступне", 503)
+				slog.Error("moderation decision", "error", err)
+				http.Error(w, "Сховище недоступне. Повторіть перевірку стану заявки.", 503)
 				return
 			}
-			if status != "pending" {
+			status = result
+			message = "Рішення збережено."
+			if already {
 				message = "Рішення вже збережене."
-			} else {
-				var serverID *int
-				port, _ := strconv.Atoi(app.Port)
-				if action == "approve" {
-					var n int
-					link, discord, telegram := app.publicLinks()
-					err = tx.QueryRow(ctx, `INSERT INTO servers(name,ip,port,description,link,discord,telegram) VALUES($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),NULLIF($7,'')) RETURNING id`, app.Name, app.Host, port, app.Description, link, discord, telegram).Scan(&n)
-					serverID = &n
-					status = "approved"
-					if err == nil {
-						_, err = tx.Exec(ctx, `UPDATE applications SET status='rejected',reason='Сервер із цією адресою вже додано за іншою заявкою.',decided_at=now() WHERE status='pending' AND lower(host)=$1 AND port=$2 AND id<>$3`, app.Host, port, id)
-					}
-				} else {
-					status = "rejected"
-				}
-				if err == nil {
-					_, err = tx.Exec(ctx, `UPDATE applications SET status=$2,reason=$3,server_id=$4,decided_at=now() WHERE id=$1`, id, status, reason, serverID)
-				}
-				if err != nil {
-					http.Error(w, "Не вдалося зберегти рішення. Можливо, сервер уже є в каталозі.", 409)
-					return
-				}
-				if tx.Commit(ctx) != nil {
-					http.Error(w, "Повторіть перевірку стану заявки", 503)
-					return
-				}
-				a.api.Invalidate()
-				message = "Рішення збережено."
 			}
 		}
 	}

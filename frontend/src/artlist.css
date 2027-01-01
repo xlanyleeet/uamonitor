@@ -972,7 +972,8 @@ dialog::backdrop {
   .nav-actions {
     gap: 5px;
   }
-  .random-link {
+  .random-link,
+  .nav-long {
     display: none;
   }
   .nav-actions .button {

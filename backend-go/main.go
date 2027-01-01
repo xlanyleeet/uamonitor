@@ -122,6 +122,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	api.Accounts, err = newAccounts(store, api, os.Getenv("UM_DISCORD_CLIENT_ID"), os.Getenv("UM_DISCORD_CLIENT_SECRET"), os.Getenv("UM_ADMIN_DISCORD_IDS"), os.Getenv("UM_PUBLIC_URL"))
+	if err != nil {
+		return err
+	}
 	if err = api.Admission.configureTurnstile(os.Getenv("UM_TURNSTILE_SITE_KEY"), os.Getenv("UM_TURNSTILE_SECRET")); err != nil {
 		return err
 	}

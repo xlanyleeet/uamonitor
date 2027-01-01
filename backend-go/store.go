@@ -107,7 +107,7 @@ func (s *Store) Servers(ctx context.Context, id int) ([]Server, error) {
    FROM statuses WHERE server_id=s.id
      AND date >= now()-interval '30 days'-make_interval(secs => $2) AND date <= now()
  ) observations
-) u ON true WHERE ($1::integer=0 OR s.id=$1) ORDER BY s.id`, id, s.observationSeconds())
+) u ON true WHERE NOT s.hidden AND ($1::integer=0 OR s.id=$1) ORDER BY s.id`, id, s.observationSeconds())
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func (s *Store) Servers(ctx context.Context, id int) ([]Server, error) {
 func (s *Store) Graphs(ctx context.Context, id int) ([]Graph, error) {
 	rows, err := s.pool.Query(ctx, `SELECT s.id,t.is_online,COALESCE(t.online_count,0),t.date
         FROM servers s LEFT JOIN statuses t ON t.server_id=s.id AND t.date >= now()-interval '24 hours' AND t.date <= now()
-        WHERE ($1::integer=0 OR s.id=$1) ORDER BY s.id,t.date DESC,t.id DESC`, id)
+        WHERE NOT s.hidden AND ($1::integer=0 OR s.id=$1) ORDER BY s.id,t.date DESC,t.id DESC`, id)
 	if err != nil {
 		return nil, err
 	}

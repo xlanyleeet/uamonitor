@@ -1,6 +1,8 @@
 <script lang="ts">
   import Icon from '#lib/components/Icon.svelte';
   import { tick, onMount } from 'svelte';
+  import LoginPanel from '#lib/components/LoginPanel.svelte';
+  import { loadMe, me } from '#lib/account.ts';
   let enabled=false; let busy=false; let applicationID=''; let requestKey='';
   onMount(()=>{
     const bytes=crypto.getRandomValues(new Uint8Array(32));requestKey=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
@@ -17,6 +19,7 @@
       }
     } catch {}
     draftReady=true;
+    void (async()=>{await loadMe();const user=$me?.user;if(user){if(!owner)owner=user.name;if(!contact){channel='discord';contact='@'+user.username;}}})();
     void (async()=>{try{const r=await fetch('/api/applications/config');const config=r.ok?await r.json():{};siteKey=config.turnstileSiteKey||'';enabled=!!config.enabled;}catch{}})();
   });
   type Turnstile = { render: (node: HTMLElement, options: Record<string, unknown>) => string; reset: (id: string) => void; remove: (id: string) => void };
@@ -47,6 +50,8 @@
     resetChallenge=()=>{challenge='';if(api&&widget)api.reset(widget);};
     return { destroy() { alive=false;challenge='';resetChallenge=()=>{};if(api&&widget)api.remove(widget); } };
   }
+  // Only when sign-in is configured: every application then gets an owner.
+  $: needsLogin=!!$me?.enabled && !$me.user;
   let step = 1;
   let complete = false;
   let form: HTMLFormElement;
@@ -105,7 +110,7 @@
       if (channel==='email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.trim())) {message='Перевірте email для відповіді.';return;}
       step=3;
     } else {
-      if(busy || !enabled) return;
+      if(busy || !enabled || needsLogin) return;
       busy=true;
       try {
         const response=await fetch('/api/applications',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey,...(challenge?{'X-Turnstile-Token':challenge}:{})},body:JSON.stringify({name,host,port,versions,modes,description,website,community,owner,role,channel,contact,rules,language,access,accessDetails,note,authorized,accepted})});
@@ -123,7 +128,7 @@
 </script>
 
 <svelte:head><title>Заявка на додавання — Ґрадієнт · UAMonitor</title><meta name="robots" content="noindex" /></svelte:head>
-<div class="admission-banner"><span class="admission-demo-dot"></span><strong>Ручна перевірка</strong><span>{enabled?'Заявка зберігається й надсилається до приватного каналу модерації в Discord.':'Приймання заявок ще не підключено. Ви можете переглянути форму.'}</span></div>
+<div class="admission-banner"><span class="admission-demo-dot"></span><strong>Ручна перевірка</strong><span>{enabled?'Заявку розглядає адміністрація каталогу.':'Приймання заявок ще не підключено. Ви можете переглянути форму.'}</span></div>
 <a class="back-link" href="/requirements"><Icon name="arrow" size={16} />Вимоги до серверів</a>
 
 {#if complete}
@@ -154,12 +159,13 @@
       </section>
     </div>
     <div class="application-complete-actions"><p>Збережіть номер заявки для звернення до адміністрації.</p><a class="button button-primary" href="/">До каталогу<Icon name="chevron" size={16} /></a></div>
-    <div class="application-status-link"><a class="button" href={statusLink}>Переглянути статус заявки<Icon name="chevron" size={16} /></a><p class="small muted">Збережіть це приватне посилання: воно дає доступ до статусу та причини рішення.</p></div>
+    <div class="application-status-link">{#if $me?.user}<a class="button" href="/account">Мої сервери й заявки<Icon name="chevron" size={16} /></a>{/if}<a class="button" href={statusLink}>Переглянути статус заявки<Icon name="chevron" size={16} /></a><p class="small muted">Збережіть це приватне посилання: воно дає доступ до статусу та причини рішення.</p></div>
     <p class="application-complete-delivery"><Icon name="clock" size={16} /><span>Повідомлення модератору надійде через Discord. У разі збою надсилання повториться.</span></p>
   </section>
 {:else}
   <p class="small muted application-draft-note" role="status">{draftMessage || 'Чернетка зберігається в цій вкладці на добу й не переноситься на інші пристрої.'}</p>
   <section class="application-heading"><div><p class="eyebrow">ҐРАДІЄНТ · ДОЛУЧИТИСЯ ДО КАТАЛОГУ</p><h1 bind:this={heading} tabindex="-1">Розкажіть про свій сервер.</h1><p class="intro-description">Кілька деталей, щоб познайомитися з вашим проєктом.<br />Публікація — після перевірки, за однаковими вимогами для всіх.</p></div></section>
+  {#if needsLogin}<LoginPanel next="/add-server" title="Спершу ввійдіть через Discord" text="Після схвалення сервер з’явиться у вашому кабінеті, і ви зможете редагувати його профіль. Чернетка заявки збережеться." />{/if}
   <div class="application-layout"><div><ol class="application-stepper" aria-label="Кроки заявки">{#each steps as label,index}<li class:current={step===index+1} class:finished={step>index+1} aria-current={step===index+1?'step':undefined}><span>{#if step>index+1}<Icon name="check" size={14} />{:else}{index+1}{/if}</span><span>{label}</span></li>{/each}</ol>
     <form bind:this={form} on:submit|preventDefault={advance} class="panel application-form" novalidate>
       {#if step===1}<fieldset><legend>Інформація про сервер</legend><p class="form-section-description">Ці дані з’являться у профілі після схвалення. Поля з * обов’язкові.</p>
@@ -178,9 +184,9 @@
         {#if access!=='open'}<label class="application-field">Поясніть умови входу *<textarea bind:value={accessDetails} required minlength="10" maxlength="1000" rows="3" placeholder="Що має зробити гравець? Як модератор може перевірити сервер?"></textarea></label>{/if}
         <label class="application-field">Коментар для модератора<textarea bind:value={note} maxlength="1000" rows="3" placeholder="Що ще потрібно знати перед перевіркою?"></textarea></label>
         <div class="application-confirmations"><label><input type="checkbox" required bind:checked={authorized} /><span>Я є власником сервера або маю дозвіл представляти його. *</span></label><label><input type="checkbox" required bind:checked={accepted} /><span>Я прочитав <a class="text-link" href="/requirements" target="_blank" rel="noopener noreferrer">вимоги</a> та підтверджую правдивість введених даних у заявці. *</span></label></div>
-      </fieldset>{:else}<section class="application-review"><h2>Усе правильно?</h2><p class="form-section-description">Перевірте дані перед надсиланням. Заявка та приватний контакт будуть доступні модераторам у Discord.</p><div class="application-review-server"><span class="brand-symbol"><Icon name="server" size={28} /></span><div><h3>{name}</h3><p>{host}:{port}</p></div><span class="tag">JAVA EDITION</span></div><dl><div><dt>Опис</dt><dd>{description}</dd></div><div><dt>Версії та режими</dt><dd>{versions} · {modes}</dd></div><div><dt>Сайт</dt><dd>{website || 'Не вказано'}</dd></div><div><dt>Спільнота</dt><dd>{community}</dd></div><div><dt>Правила</dt><dd>{rules}</dd></div><div><dt>Мова</dt><dd>{language}</dd></div><div><dt>Умови входу</dt><dd>{access==='open'?'Відкритий вхід':accessDetails}</dd></div><div><dt>Представник</dt><dd>{owner} · {role==='owner'?'власник':'адміністрація'}</dd></div><div><dt>Приватний контакт</dt><dd>{channel}: {contact}</dd></div>{#if note}<div><dt>Коментар</dt><dd>{note}</dd></div>{/if}</dl><div class="admission-banner"><Icon name="clock" size={16} /><span>Заявка очікуватиме ручної перевірки. Сервер не публікується автоматично.</span></div>{#if siteKey}<div use:turnstile></div>{/if}</section>{/if}
+      </fieldset>{:else}<section class="application-review"><h2>Усе правильно?</h2><p class="form-section-description">Перевірте дані перед надсиланням. Заявка та приватний контакт будуть доступні лише модераторам.</p><div class="application-review-server"><span class="brand-symbol"><Icon name="server" size={28} /></span><div><h3>{name}</h3><p>{host}:{port}</p></div><span class="tag">JAVA EDITION</span></div><dl><div><dt>Опис</dt><dd>{description}</dd></div><div><dt>Версії та режими</dt><dd>{versions} · {modes}</dd></div><div><dt>Сайт</dt><dd>{website || 'Не вказано'}</dd></div><div><dt>Спільнота</dt><dd>{community}</dd></div><div><dt>Правила</dt><dd>{rules}</dd></div><div><dt>Мова</dt><dd>{language}</dd></div><div><dt>Умови входу</dt><dd>{access==='open'?'Відкритий вхід':accessDetails}</dd></div><div><dt>Представник</dt><dd>{owner} · {role==='owner'?'власник':'адміністрація'}</dd></div><div><dt>Приватний контакт</dt><dd>{channel}: {contact}</dd></div>{#if note}<div><dt>Коментар</dt><dd>{note}</dd></div>{/if}</dl><div class="admission-banner"><Icon name="clock" size={16} /><span>Заявка очікуватиме ручної перевірки. Сервер не публікується автоматично.</span></div>{#if siteKey}<div use:turnstile></div>{/if}</section>{/if}
       {#if message}<p role="status" class="application-message">{message}</p>{/if}
-      <div class="application-form-actions">{#if step>1}<button class="button" type="button" on:click={back}><Icon name="arrow" size={15} />Назад</button>{:else}<span class="small muted">Minecraft Java Edition</span>{/if}<button class="button button-primary" type="submit" disabled={busy || (step===3 && (!enabled || (!!siteKey && !challenge)))}>{busy?'Надсилання…':step===3?'Надіслати заявку':'Далі'}<Icon name={step===3?'check':'chevron'} size={16} /></button></div>
+      <div class="application-form-actions">{#if step>1}<button class="button" type="button" on:click={back}><Icon name="arrow" size={15} />Назад</button>{:else}<span class="small muted">Minecraft Java Edition</span>{/if}<button class="button button-primary" type="submit" disabled={busy || (step===3 && (!enabled || needsLogin || (!!siteKey && !challenge)))}>{busy?'Надсилання…':step===3?'Надіслати заявку':'Далі'}<Icon name={step===3?'check':'chevron'} size={16} /></button></div>
     </form>
   </div><aside class="application-sidebar"><section class="panel"><span class="tag">ПРО ВІДБІР</span><h2>Спочатку знайомство. Потім публікація.</h2><p>Онлайн і популярність не замінюють перевірку. Ми дивимося на відповідність вимогам і прозорість інформації.</p><a class="text-link" href="/requirements">Прочитати вимоги ↗</a></section><section class="application-sidebar-note"><Icon name="clock" size={18} /><h3>Як це працює</h3><ul><li>Заявка очікує перевірки.</li><li>За потреби — уточнення від власника.</li><li>Схвалення або пояснення причини відмови.</li></ul></section><p class="small muted">Контакти доступні модераторам для перевірки заявки. Вони не публікуються в каталозі. Власнику відповідає модератор через вказаний контакт.</p></aside></div>
 {/if}

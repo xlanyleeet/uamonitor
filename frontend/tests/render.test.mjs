@@ -71,6 +71,14 @@ test('SSR uses bulk API, handles embed IDs and backend failures', async t => {
   assert.match(random.headers.get('location'),/^\/server\/(7|8)$/);
   assert.equal((await fetch(base + '/s/999')).status, 404);
   assert.equal((await fetch(base + '/s/12junk')).status, 400);
+  // Private pages never render account data on the server.
+  seen.length = 0;
+  for (const path of ['/account', '/admin']) {
+    const page = await fetch(base + path);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /noindex/);
+  }
+  assert.deepEqual(seen, []);
   fail = true;
   const failed = await fetch(base);
   assert.equal(failed.status, 503);
