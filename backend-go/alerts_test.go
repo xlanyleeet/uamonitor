@@ -152,3 +152,86 @@ func testOutageAlerts(t *testing.T, store *Store, port, closedPort string) {
 	poll()
 	expect()
 }
+
+func TestNormalizeWebhook(t *testing.T) {
+	const want = "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwx_-"
+	for _, raw := range []string{want, " " + want + "/ ", strings.Replace(want, "discord.com", "canary.discord.com", 1), strings.Replace(want, "discord.com/api", "discordapp.com/api/v10", 1)} {
+		if got, ok := normalizeWebhook(raw); !ok || got != want {
+			t.Error(raw, got)
+		}
+	}
+	for _, raw := range []string{"", strings.Replace(want, "https", "http", 1), strings.Replace(want, "discord.com", "discord.com.evil.example", 1), strings.Replace(want, "discord.com", "discord.com@evil.example", 1), want + "?x=1", want + "/../../users", want + "\n" + want} {
+		if _, ok := normalizeWebhook(raw); ok {
+			t.Error("accepted", raw)
+		}
+	}
+}
+
+// Two owners: one broken channel must not hold back the other.
+func testOwnerAlerts(t *testing.T, store *Store) {
+	ctx, pool := t.Context(), store.pool
+	const good, bad = "https://discord.com/api/webhooks/1/good", "https://discord.com/api/webhooks/2/bad"
+	badCode := 500
+	sent := map[string]int{}
+	last := ""
+	alerts := &Alerts{store: store, publicURL: "https://example.org", client: &http.Client{Transport: admissionTransport(func(r *http.Request) (*http.Response, error) {
+		data, _ := io.ReadAll(r.Body)
+		code := 200
+		if strings.HasSuffix(r.URL.Path, "bad") {
+			code = badCode
+		} else {
+			last = string(data)
+		}
+		sent[r.URL.Path[len(r.URL.Path)-3:]]++
+		return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"m"}`))}, nil
+	})}}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(goodCount, badCount int, text string) {
+		t.Helper()
+		clear(sent)
+		last = ""
+		if err := alerts.deliverOwners(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if sent["ood"] != goodCount || sent["bad"] != badCount || !strings.Contains(last, text) {
+			t.Fatal(sent, last)
+		}
+	}
+	defer exec(`DELETE FROM servers WHERE id>=900`)
+	defer exec(`DELETE FROM users WHERE discord_id IN ('700001','700002')`)
+	exec(`INSERT INTO users(discord_id,username,display_name,alert_webhook,alert_webhook_at) VALUES('700001','a','a',$1,now()-interval '1 hour'),('700002','b','b',$2,now()-interval '1 hour')`, good, bad)
+	exec(`INSERT INTO servers(id,name,ip,port,owner_id) VALUES(900,'Bad','bad.example.net',1,'700002'),(901,'Good','good.example.net',1,'700001'),(902,'Nobody','nobody.example.net',1,NULL)`)
+	// A recovery from before the channel was added is not sent.
+	exec(`INSERT INTO outages(server_id,reason,started_at,ended_at) VALUES(901,'dns',now()-interval '3 hours',now()-interval '2 hours')`)
+	exec(`INSERT INTO outages(server_id,reason) VALUES(900,'dns'),(901,'timeout'),(902,'dns')`)
+
+	expect(1, 1, "🔴 Good")
+	if strings.Contains(last, "Bad") || strings.Contains(last, "Nobody") {
+		t.Fatal("somebody else's server", last)
+	}
+	// Delivered once, the other waits; administrators' delivery is separate.
+	expect(0, 0, "")
+	var adminPending int
+	pool.QueryRow(ctx, `SELECT count(*) FROM outages WHERE server_id>=900 AND ended_at IS NULL AND down_notified_at IS NULL`).Scan(&adminPending)
+	if adminPending != 3 {
+		t.Fatal("administrators' alerts touched", adminPending)
+	}
+	if err := store.Record(ctx, Server{ID: 901}, PingResult{}, true); err != nil {
+		t.Fatal(err)
+	}
+	// Discord forgot the webhook: it is removed and the owner is told in the cabinet.
+	badCode = 404
+	exec(`UPDATE outages SET owner_next_attempt=now() WHERE server_id=900`)
+	expect(1, 1, "🟢 Good")
+	expect(0, 0, "")
+	var removed bool
+	pool.QueryRow(ctx, `SELECT alert_webhook IS NULL AND alert_rejected FROM users WHERE discord_id='700002'`).Scan(&removed)
+	if !removed {
+		t.Fatal("dead webhook kept")
+	}
+}

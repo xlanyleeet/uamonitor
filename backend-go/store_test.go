@@ -144,6 +144,7 @@ func TestPostgresLifecycle(t *testing.T) {
 	// The icon constraint above would reject the fixture's favicon.
 	pool.Exec(ctx, `ALTER TABLE servers DROP CONSTRAINT reject_test_icon`)
 	t.Run("outage alerts", func(t *testing.T) { testOutageAlerts(t, store, port, closedPort) })
+	t.Run("owner alerts", func(t *testing.T) { testOwnerAlerts(t, store) })
 	pool.Exec(ctx, `DELETE FROM statuses`)
 	pool.Exec(ctx, `UPDATE servers SET port=$1::integer WHERE id=1`, port)
 	if err = store.Record(ctx, servers[0], PingResult{}, true); err != nil {
