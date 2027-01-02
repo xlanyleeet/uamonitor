@@ -32,6 +32,8 @@ type visitor struct {
 type API struct {
 	store     Repository
 	Admission *Admission
+	// nil when Discord sign-in is not configured.
+	Accounts *Accounts
 	// Enabled only behind the private Compose proxy; never trust public client headers.
 	TrustProxy bool
 	mu         sync.Mutex
@@ -113,6 +115,10 @@ func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	if a.Admission != nil {
 		a.Admission.routes(mux)
+	}
+	mux.HandleFunc("GET /api/me", a.Accounts.me)
+	if a.Accounts != nil {
+		a.Accounts.routes(mux)
 	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {

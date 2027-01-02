@@ -109,3 +109,33 @@
 @media(max-width:600px) { .application-complete-heading { gap:15px; }.application-complete-icon { width:47px; height:47px; }.application-complete .application-complete-heading h1 { font-size:24px; }.application-complete-details { grid-template-columns:minmax(0,1fr); gap:28px; padding:26px 0; }.application-complete-actions { flex-direction:column; align-items:stretch; gap:20px; }.application-complete-actions p { max-width:none; }.application-complete-id .icon-button { width:44px; min-height:44px; } }
 @media(max-width:1000px) { .admission-hero { gap:28px; }.requirements-grid { grid-template-columns:1fr 1fr; }.application-layout { grid-template-columns:minmax(0,1fr) 255px; gap:24px; }.application-stepper { gap:14px; }.application-stepper li { font-size:11px; } }
 @media(max-width:760px) { .admission-banner { font-size:11px; }.admission-hero { grid-template-columns:1fr; margin:28px 0 40px; gap:26px; }.admission-principle { padding:22px; }.requirements-grid { grid-template-columns:1fr; }.admission-section { margin-top:40px; }.admission-section-title { align-items:flex-start; flex-direction:column; }.admission-section-title h2,.admission-faq h2 { font-size:22px; }.admission-process { grid-template-columns:1fr; }.admission-process article { padding:24px 0; }.admission-process article+article { border-left:0; border-top:1px solid hsl(var(--border)); }.admission-faq { grid-template-columns:1fr; gap:24px; }.admission-bottom-cta { align-items:flex-start; flex-direction:column; padding:22px; }.application-heading { flex-direction:column; gap:18px; }.application-heading>.button { margin:0; }.application-layout { grid-template-columns:1fr; }.application-sidebar { padding-top:0; }.application-form { padding:22px; }.application-stepper { justify-content:space-between; gap:8px; }.application-stepper li { align-items:center; flex-direction:column; gap:8px; text-align:center; font-size:10px; }.application-field-row { grid-template-columns:1fr; gap:0; }.application-field-row.address-fields { grid-template-columns:minmax(0,1fr) 90px; gap:14px; }.application-review dl>div { grid-template-columns:1fr; gap:5px; }.application-review-server { flex-wrap:wrap; }.application-review-server .tag { margin-left:0; }.application-complete { margin:24px 0; padding:26px; }.application-complete h1 { font-size:28px; } }
+/* Owner cabinet and admin panel */
+.account-heading { display:flex; align-items:flex-end; justify-content:space-between; flex-wrap:wrap; gap:18px; margin-bottom:28px; }
+.account-heading h1 { font-size:clamp(28px,3.5vw,40px); }
+.account-section { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; margin-bottom:40px; max-width:860px; }
+.account-section h2 { font-size:18px; }
+.account-add { justify-self:start; }
+.login-panel { display:grid; justify-items:start; gap:14px; max-width:620px; margin-bottom:28px; }
+.login-panel p { font-size:13px; line-height:1.8; }
+.login-panel code { user-select:all; overflow-wrap:anywhere; }
+.managed-server,.admin-application { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; }
+.admin-application { scroll-margin-top:20px; }
+.managed-heading { display:flex; gap:16px; align-items:flex-start; }
+.managed-heading img { border-radius:7px; image-rendering:pixelated; flex-shrink:0; }
+.managed-identity { min-width:0; overflow-wrap:anywhere; display:grid; gap:4px; }
+.managed-server h3,.account-application h3 { font-size:16px; font-weight:600; overflow-wrap:anywhere; }
+.managed-state { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
+.managed-actions,.admin-tabs { display:flex; flex-wrap:wrap; gap:10px; }
+.admin-tabs { margin-bottom:24px; }
+.button-danger { color:#b3372f; }
+.dark .button-danger { color:#f08a80; }
+.account-application { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:12px; }
+.account-application>div { min-width:0; }
+.account-application .application-decision-reason { flex-basis:100%; font-size:13px; overflow-wrap:anywhere; }
+.admin-application dl { margin:0; }
+.admin-application dl>div { display:grid; grid-template-columns:145px minmax(0,1fr); gap:16px; border-bottom:1px solid hsl(var(--border)); padding:12px 0; font-size:13px; }
+.admin-application .application-field,.managed-server .application-message,.admin-application .application-message { margin:0; }
+@media(max-width:760px) { .admin-application dl>div { grid-template-columns:1fr; gap:4px; } }
+.managed-form .managed-actions { margin-top:18px; }
+.admin-add { display:grid; justify-items:start; }
+.admin-add .application-field { width:100%; }

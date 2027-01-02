@@ -57,6 +57,7 @@ func TestPostgresLifecycle(t *testing.T) {
 	pool.Exec(ctx, `UPDATE schema_migrations SET name='004_admission_hardening.sql' WHERE name='held'`)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	t.Run("applications", func(t *testing.T) { testAdmissionLifecycle(t, store) })
+	t.Run("accounts", func(t *testing.T) { testAccountsLifecycle(t, store) })
 	if err != nil {
 		t.Fatal(err)
 	}
