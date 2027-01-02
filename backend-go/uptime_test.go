@@ -5,19 +5,21 @@ import (
 	"time"
 )
 
+const uptimeWindowSeconds = 30 * 24 * 60 * 60
+
 func TestUptimeSummary(t *testing.T) {
-	empty := summarizeUptime(0, 0)
+	empty := summarizeUptime(30, 0, 0)
 	if empty.Percent != nil || empty.Coverage != 0 {
 		t.Fatal(empty)
 	}
-	partial := summarizeUptime(1800, 1200)
+	partial := summarizeUptime(30, 1800, 1200)
 	if partial.Percent == nil || *partial.Percent < 66.66 || *partial.Percent > 66.67 {
 		t.Fatal(partial)
 	}
 	if partial.Coverage >= 1 {
 		t.Fatal("gaps must stay unknown", partial)
 	}
-	full := summarizeUptime(uptimeWindowSeconds, uptimeWindowSeconds)
+	full := summarizeUptime(30, uptimeWindowSeconds, uptimeWindowSeconds)
 	if *full.Percent != 100 || full.Coverage != 100 {
 		t.Fatal(full)
 	}

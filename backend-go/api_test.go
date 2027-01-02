@@ -45,6 +45,15 @@ func (f *fakeRepo) Graphs(_ context.Context, id int) ([]Graph, error) {
 	}
 	return []Graph{{ID: 1, Data: []Point{}}}, nil
 }
+func (f *fakeRepo) History(_ context.Context, id int) (*History, error) {
+	if f.fail {
+		return nil, errors.New("secret")
+	}
+	if id > 1 {
+		return nil, nil
+	}
+	return &History{ID: 1}, nil
+}
 
 func TestAPIValidationAndCompatibility(t *testing.T) {
 	api := NewAPI(&fakeRepo{}).Handler()
@@ -55,6 +64,7 @@ func TestAPIValidationAndCompatibility(t *testing.T) {
 		{"/health", 200}, {"/ready", 200}, {"/api/servers", 200}, {"/api/graph", 200},
 		{"/api/servers/1", 200}, {"/api/graph/1", 200}, {"/api/servers/2", 404}, {"/api/graph/2", 404},
 		{"/api/graph/12junk", 400}, {"/api/graph/0", 400}, {"/api/graph/-1", 400}, {"/api/graph/2147483648", 400}, {"/api/missing", 404},
+		{"/api/history/1", 200}, {"/api/history/2", 404}, {"/api/history/x", 400}, {"/api/history", 404},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			w := httptest.NewRecorder()

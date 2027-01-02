@@ -167,6 +167,7 @@ func TestPostgresLifecycle(t *testing.T) {
 		t.Fatal("duplicate worker ran", count, err)
 	}
 	t.Run("uptime history", func(t *testing.T) { testUptimeHistory(t, store) })
+	t.Run("history", func(t *testing.T) { testHistory(t, store) })
 	if !strings.HasPrefix(schema, "uamonitor_test_") {
 		t.Fatal("invalid test schema")
 	}

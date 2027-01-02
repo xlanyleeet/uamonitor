@@ -8,4 +8,9 @@ export interface Server {
   uptime?: { days: number; percent: number | null; coverage: number };
   statuses: Status[];
 }
+export interface HistoryHour { start: string; checked: boolean; peak: number | null; average: number | null; }
+export interface HistoryDay { date: string; percent: number | null; downSeconds: number; peak: number | null; average: number | null; }
+export interface HistoryPeriod { days: number; percent: number | null; coverage: number; outages: number; downSeconds: number; }
+export interface Outage { reason: string; startedAt: string; endedAt: string | null; }
+export interface ServerHistory { id: number; week: HistoryPeriod; month: HistoryPeriod; hours: HistoryHour[]; days: HistoryDay[]; outages: Outage[]; }
 export interface ParsedServer extends Server { graph: GraphServer; }

@@ -123,7 +123,7 @@ func (s *Store) Servers(ctx context.Context, id int) ([]Server, error) {
 		if err = rows.Scan(&srv.ID, &srv.Name, &srv.IP, &srv.Port, &srv.Icon, &srv.ChangeIcon, &srv.Telegram, &srv.Discord, &srv.Youtube, &srv.Link, &srv.Description, &date, &online, &count, &max, &version, &knownSeconds, &onlineSeconds); err != nil {
 			return nil, err
 		}
-		srv.Uptime = summarizeUptime(knownSeconds, onlineSeconds)
+		srv.Uptime = summarizeUptime(30, knownSeconds, onlineSeconds)
 		srv.Statuses = []Status{}
 		if date != nil {
 			srv.Statuses = append(srv.Statuses, Status{*date, *online, count, max, version, s.staleAfterSeconds()})

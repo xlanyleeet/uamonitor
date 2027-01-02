@@ -17,6 +17,7 @@ import (
 type Repository interface {
 	Servers(context.Context, int) ([]Server, error)
 	Graphs(context.Context, int) ([]Graph, error)
+	History(context.Context, int) (*History, error)
 	Ready(context.Context) error
 	Icon(context.Context, int) (string, error)
 }
@@ -135,6 +136,7 @@ func (a *API) Handler() http.Handler {
 		writeJSON(w, 200, result)
 	})
 	mux.HandleFunc("GET /icons/{id}", a.icon)
+	mux.HandleFunc("GET /api/history/{id}", a.history)
 	mux.HandleFunc("GET /api/{resource}", a.serve)
 	mux.HandleFunc("GET /api/{resource}/{id}", a.serve)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { apiError(w, 404, "Not found") })
@@ -198,6 +200,32 @@ func (a *API) icon(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=300")
 	}
 	w.Write(data)
+}
+
+func (a *API) history(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		apiError(w, 400, "ID must be a positive integer")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	value, err := a.store.History(ctx, id)
+	if err != nil {
+		slog.Error("history query", "error", err)
+		apiError(w, 503, "Database temporarily unavailable")
+		return
+	}
+	if value == nil {
+		apiError(w, 404, "Server not found")
+		return
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		apiError(w, 500, "Response encoding failed")
+		return
+	}
+	a.send(w, data)
 }
 
 func (a *API) serve(w http.ResponseWriter, r *http.Request) {

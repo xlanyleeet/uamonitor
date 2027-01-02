@@ -15,6 +15,7 @@ for (const server of servers.slice(0, 3)) {
   assert.equal(typeof server.port, 'string');
   assert.ok(Array.isArray(server.statuses));
   assert.equal((await (await request('/api/servers/' + server.id)).json()).id, server.id);
+  assert.equal((await (await request('/api/history/' + server.id)).json()).days.length, 30);
   await request('/s/' + server.id);
   await request('/server/' + server.id);
 }

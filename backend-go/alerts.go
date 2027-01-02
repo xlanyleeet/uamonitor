@@ -24,6 +24,8 @@ var failureText = map[string]string{
 	"unreachable": "немає маршруту до сервера",
 	"closed":      "сервер розірвав з’єднання",
 	"invalid":     "некоректна відповідь сервера",
+	// Rebuilt from observations that did not store a reason.
+	"unknown": "не зафіксовано",
 }
 
 // failureReason reduces a ping error to a code that is stored and shown to people.
