@@ -1,4 +1,24 @@
-# Оновлення заявок
+# Оновлення сайту на сервері
+
+На сервері потрібні Git і Docker Compose v2. Приклад припускає, що чинні `.env` і `compose.yaml` лежать у `/opt/gradient-monitor`, а Compose project має ім’я `gradient-monitor`. Перевірте це командою `docker compose ls`.
+
+Перший раз:
+
+```bash
+git clone https://github.com/xlanyleeet/uamonitor.git /opt/gradient-monitor-src
+bash /opt/gradient-monitor-src/deploy/release/update-from-source.sh /opt/gradient-monitor gradient-monitor
+```
+
+Наступні рази:
+
+```bash
+git -C /opt/gradient-monitor-src pull --ff-only
+bash /opt/gradient-monitor-src/deploy/release/update-from-source.sh /opt/gradient-monitor gradient-monitor
+```
+
+Нові налаштування внесіть у чинний `.env` до запуску скрипта. Скрипт збирає образи, поки старий сайт працює, робить перевірену копію БД і `compose.yaml` у `backups/`, застосовує міграції та перезапускає сервіси. `.env` і дані він не змінює. Власні правки в `compose.yaml` треба перенести вручну: файл замінюється версією з репозиторію. Наприкінці, а також у разі збою після перемикання, друкується команда повернення до старої версії. Не запускайте `down -v`. Копія БД містить приватні дані.
+
+# Попереднє оновлення: заявки
 
 Гілка: `codex/applications`. Вона включає необхідну Go/Svelte основу, якої ще не було в origin/main. Оновлюються форма підтвердження, копіювання номера, контакт, чернетка та приватна сторінка статусу. Main не змінено.
 
