@@ -1,7 +1,5 @@
 package main
 
-const uptimeWindowSeconds = 30 * 24 * 60 * 60
-
 func (s *Store) observationSeconds() float64 {
 	if s.pollInterval <= 0 {
 		return 600
@@ -15,13 +13,13 @@ func (s *Store) staleAfterSeconds() int {
 	return max(2*interval, interval+600)
 }
 
-func summarizeUptime(known, online float64) Uptime {
-	result := Uptime{Days: 30}
+func summarizeUptime(days int, known, online float64) Uptime {
+	result := Uptime{Days: days}
 	if known <= 0 {
 		return result
 	}
 	percent := online / known * 100
 	result.Percent = &percent
-	result.Coverage = known / uptimeWindowSeconds * 100
+	result.Coverage = known / float64(days*24*60*60) * 100
 	return result
 }

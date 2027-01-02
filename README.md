@@ -64,7 +64,7 @@ docker compose -p uamonitor-go restart backend
 
 Backend також підтримує `UM_DATABASE_URL`, `UM_LISTEN`, `UM_TRUST_PROXY` та `UM_ALLOW_PRIVATE_TARGETS`. Останній за замовчуванням false: приватні, loopback, link-local та службові адреси заборонено, включно з результатами SRV/DNS. Не вмикайте його для недовірених каталогів. Додатковий egress firewall рекомендований для сервісів, які опитують сторонні сервери.
 
-API зберігає поточні GET-шляхи `/api/servers`, `/api/servers/:id`, `/api/graph`, `/api/graph/:id`.
+API зберігає поточні GET-шляхи `/api/servers`, `/api/servers/:id`, `/api/graph`, `/api/graph/:id`. `/api/history/:id` повертає онлайн, аптайм і журнал збоїв за 7 і 30 днів, деталі в `UPTIME.uk.md`.
 Порт у JSON лишається рядком. Відсутні значення — null, відсутні спостереження — порожній масив.
 Некоректний ID дає 400, відсутній сервер — 404. `/health` перевіряє процес, `/ready` — доступ до БД з усіма міграціями; поле `notifications: failing` означає збій доставки в Discord. `/icons/:id` віддає PNG-іконку сервера.
 Зведення API кешуються на 30 секунд. Reverse proxy обмежує частоту запитів за IP; backend має додатковий обмежений за пам'яттю limiter. Для дуже великих каталогів потрібні пагінація і окреме вимірювання навантаження.

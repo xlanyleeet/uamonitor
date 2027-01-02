@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { axisMax, durationLabel, percentLabel, reasonLabel } from '../src/lib/presentation.ts';
 import assert from 'node:assert/strict';
 import { filterServers } from '../src/lib/catalog.ts';
 import { address, httpURL, serverState } from '../src/lib/presentation.ts';
@@ -44,4 +45,15 @@ test('list payload keeps the peak and replaces icon data with a URL',()=>{
   assert.match(withIconURL({id:7,icon}).icon,/^\/icons\/7\?v=[a-f0-9]{16}$/);
   assert.notEqual(withIconURL({id:7,icon}).icon,withIconURL({id:7,icon:icon+'x'}).icon);
   assert.equal(withIconURL({id:7,icon:null}).icon,null);
+});
+
+test('history labels stay honest and the axis fits the peak', () => {
+  assert.equal(percentLabel(100), '100%');
+  assert.equal(percentLabel(99.999), '99,99%');
+  assert.deepEqual([10, 1200, 7500, 180000].map(durationLabel), ['менше хвилини', '20 хв', '2 год 5 хв', '2 дн 2 год']);
+  assert.equal(reasonLabel('toString'), reasonLabel('unknown'));
+  for (const peak of [0, 1, 7, 10, 11, 115, 999, 1001]) {
+    const max = axisMax(peak);
+    assert.ok(max >= peak && max <= Math.max(2, peak * 2) && Number.isInteger(max / 2), String(peak));
+  }
 });
