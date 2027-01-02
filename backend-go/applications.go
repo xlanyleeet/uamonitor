@@ -239,17 +239,12 @@ func (a *Admission) human(ctx context.Context, token string) (bool, error) {
 }
 
 func newAdmission(store *Store, api *API, webhook, publicURL string) (*Admission, error) {
-	a := &Admission{store: store, api: api, webhook: webhook, publicURL: strings.TrimRight(publicURL, "/"), client: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
+	a := &Admission{store: store, api: api, webhook: webhook, publicURL: strings.TrimRight(publicURL, "/"), client: discordClient()}
 	if webhook == "" {
 		return a, nil
 	}
-	u, e := url.Parse(webhook)
-	if e != nil || u.Scheme != "https" || u.Host != "discord.com" || u.User != nil || !strings.HasPrefix(u.Path, "/api/webhooks/") || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("UM_DISCORD_WEBHOOK_URL must be a discord.com HTTPS webhook URL")
-	}
-	u, e = url.Parse(a.publicURL)
-	if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || len(a.publicURL) > 250 {
-		return nil, errors.New("UM_PUBLIC_URL must be a public HTTPS origin without a path")
+	if err := checkWebhook("UM_DISCORD_WEBHOOK_URL", webhook, a.publicURL); err != nil {
+		return nil, err
 	}
 	return a, nil
 }
@@ -483,28 +478,7 @@ func (a *Admission) deliver(ctx context.Context) error {
 		buttons = []any{map[string]any{"type": 2, "style": 5, "label": "Розглянути в адмінці", "url": a.publicURL + "/admin#" + id}}
 	}
 	payload := map[string]any{"content": "Нова заявка до каталогу Ґрадієнту · " + id, "allowed_mentions": map[string]any{"parse": []string{}}, "embeds": []any{map[string]any{"title": app.Name, "description": app.Description, "color": 7506394, "fields": []any{map[string]any{"name": "Адреса", "value": app.Host + ":" + app.Port}, map[string]any{"name": "Версії · режими", "value": app.Versions + " · " + app.Modes}, map[string]any{"name": "Представник", "value": app.Owner + " (" + app.Role + ") · " + app.Channel + ": " + app.Contact}, map[string]any{"name": "Усі відповіді", "value": "Відкрийте приватну сторінку перевірки. Рішення потребує підтвердження."}}}}, "components": []any{map[string]any{"type": 1, "components": buttons}}}
-	data, _ := json.Marshal(payload)
-	req, e := http.NewRequestWithContext(ctx, "POST", a.webhook+"?wait=true&with_components=true", bytes.NewReader(data))
-	if e != nil {
-		return errors.New("webhook request unavailable")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, e := a.client.Do(req)
-	delivered := false
-	code := 0
-	var retryAfter time.Duration
-	if e == nil {
-		var confirmation struct {
-			ID string `json:"id"`
-		}
-		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&confirmation)
-		resp.Body.Close()
-		code = resp.StatusCode
-		if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
-			retryAfter = min(time.Duration(seconds)*time.Second, 24*time.Hour)
-		}
-		delivered = resp.StatusCode == http.StatusOK && decodeErr == nil && confirmation.ID != ""
-	}
+	delivered, code, retryAfter := postWebhook(ctx, a.client, a.webhook, payload)
 	if delivered {
 		_, e = tx.Exec(ctx, `UPDATE applications SET notified_at=now(),attempts=attempts+1,token=$2 WHERE id=$1`, id, secretHash(token))
 		a.failing.Store(false)

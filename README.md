@@ -57,6 +57,7 @@ docker compose -p uamonitor-go restart backend
 | `UM_POLL_CONCURRENCY` | `16` | кількість паралельних ping, 1–64 |
 | `UM_RETENTION_DAYS` | `30` | термін збереження історії |
 | `UM_NETWORK_CHECK` | `1.1.1.1:443` | якщо недоступні всі сервери, перевірити власну мережу монітора; `off` вимикає |
+| `UM_ALERT_WEBHOOK_URL` | порожньо | канал Discord для сповіщень про збої; порожньо — канал заявок. Див. [ALERTS.uk.md](ALERTS.uk.md) |
 | `UM_APPLICATION_RETENTION_DAYS` | `0` | через скільки днів після рішення стерти приватні контакти заявки; `0` — не стирати |
 | `UM_DISCORD_CLIENT_ID`, `UM_DISCORD_CLIENT_SECRET`, `UM_ADMIN_DISCORD_IDS` | порожньо | вхід через Discord, кабінет власника та адмінка: [ACCOUNTS.uk.md](ACCOUNTS.uk.md) |
 | `UM_TURNSTILE_SITE_KEY`, `UM_TURNSTILE_SECRET` | порожньо | захист форми заявок від ботів; задавайте обидва |

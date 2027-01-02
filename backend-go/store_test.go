@@ -123,7 +123,7 @@ func TestPostgresLifecycle(t *testing.T) {
 		t.Fatal("partial observation persisted", count, err)
 	}
 	// An unreachable server: recorded offline only while the monitor itself has network.
-	pingRetryDelay = time.Millisecond
+	pingRetryDelay, outageRecheckDelay = time.Millisecond, time.Millisecond
 	closed, _ := net.Listen("tcp", "127.0.0.1:0")
 	closedAddress := closed.Addr().String()
 	closed.Close()
@@ -141,8 +141,14 @@ func TestPostgresLifecycle(t *testing.T) {
 			t.Fatal("offline recording", step.target, count, err)
 		}
 	}
-	pool.Exec(ctx, `DELETE FROM statuses WHERE NOT is_online`)
+	// The icon constraint above would reject the fixture's favicon.
+	pool.Exec(ctx, `ALTER TABLE servers DROP CONSTRAINT reject_test_icon`)
+	t.Run("outage alerts", func(t *testing.T) { testOutageAlerts(t, store, port, closedPort) })
+	pool.Exec(ctx, `DELETE FROM statuses`)
 	pool.Exec(ctx, `UPDATE servers SET port=$1::integer WHERE id=1`, port)
+	if err = store.Record(ctx, servers[0], PingResult{}, true); err != nil {
+		t.Fatal(err)
+	}
 	// A second replica must respect the distributed poll lock.
 	lock, err := pool.Acquire(ctx)
 	if err != nil {
