@@ -6,6 +6,7 @@ export interface ManagedServer {
   id: number; name: string; description: string; link: string; telegram: string; discord: string; youtube: string;
   ip: string; port: string; hidden: boolean; hasIcon: boolean; ownerID: string; ownerName: string; status: Status | null;
 }
+export interface AlertState { enabled: boolean; rejected: boolean; }
 export const applicationLabel: Record<string, string> = { pending: 'Очікує перевірки', approved: 'Схвалено', rejected: 'Відхилено', expired: 'Термін розгляду минув' };
 // null until the first answer, so the header does not flash a wrong button.
 export const me = writable<Me | null>(null);

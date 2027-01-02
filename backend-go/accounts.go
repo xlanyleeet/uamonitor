@@ -93,6 +93,8 @@ func (a *Accounts) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/logout", a.logout)
 	mux.HandleFunc("GET /api/me/servers", a.signedIn(a.mine))
 	mux.HandleFunc("PUT /api/me/servers/{id}", a.signedIn(a.updateMine))
+	mux.HandleFunc("PUT /api/me/alerts", a.signedIn(a.setAlerts))
+	mux.HandleFunc("DELETE /api/me/alerts", a.signedIn(a.removeAlerts))
 	mux.HandleFunc("GET /api/admin/applications", a.adminOnly(a.applications))
 	mux.HandleFunc("POST /api/admin/applications/{id}", a.adminOnly(a.decide))
 	mux.HandleFunc("GET /api/admin/servers", a.adminOnly(a.servers))
@@ -452,7 +454,62 @@ func (a *Accounts) mine(w http.ResponseWriter, r *http.Request, user *User) {
 		storageError(w, "own applications query", err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"servers": servers, "applications": applications})
+	// The webhook itself is a secret, so the page learns only whether there is one.
+	var alerts struct {
+		Enabled  bool `json:"enabled"`
+		Rejected bool `json:"rejected"`
+	}
+	if err = a.store.pool.QueryRow(ctx, `SELECT alert_webhook IS NOT NULL,alert_rejected FROM users WHERE discord_id=$1`, user.ID).Scan(&alerts.Enabled, &alerts.Rejected); err != nil {
+		storageError(w, "own alerts query", err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"servers": servers, "applications": applications, "alerts": alerts})
+}
+
+// setAlerts saves the owner's webhook only after Discord accepts a test message.
+func (a *Accounts) setAlerts(w http.ResponseWriter, r *http.Request, user *User) {
+	var body struct {
+		Webhook string `json:"webhook"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	webhook, ok := normalizeWebhook(body.Webhook)
+	if !ok {
+		apiError(w, 400, "Вставте повне посилання на webhook: https://discord.com/api/webhooks/…")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	delivered, code, _ := postWebhook(ctx, a.client, webhook, alertMessage([]any{map[string]any{
+		"title": "✅ Сповіщення підключено", "url": a.publicURL + "/account", "color": 0x30A46C,
+		"description": "Сюди надходитимуть повідомлення, коли ваші сервери з каталогу перестають відповідати й коли відновлюються."}}))
+	if code == 401 || code == 404 {
+		apiError(w, 400, "Discord не знає такого webhook. Скопіюйте посилання ще раз.")
+		return
+	}
+	if !delivered {
+		slog.Warn("owner alert test failed", "discordId", user.ID, "status", code)
+		apiError(w, 503, "Discord не прийняв тестове повідомлення. Спробуйте за хвилину.")
+		return
+	}
+	if _, err := a.store.pool.Exec(ctx, `UPDATE users SET alert_webhook=$2,alert_webhook_at=now(),alert_rejected=false WHERE discord_id=$1`, user.ID, webhook); err != nil {
+		storageError(w, "owner alerts update", err)
+		return
+	}
+	slog.Info("owner alerts enabled", "discordId", user.ID)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+func (a *Accounts) removeAlerts(w http.ResponseWriter, r *http.Request, user *User) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := a.store.pool.Exec(ctx, `UPDATE users SET alert_webhook=NULL,alert_webhook_at=NULL,alert_rejected=false WHERE discord_id=$1`, user.ID); err != nil {
+		storageError(w, "owner alerts removal", err)
+		return
+	}
+	slog.Info("owner alerts disabled", "discordId", user.ID)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, out any) bool {

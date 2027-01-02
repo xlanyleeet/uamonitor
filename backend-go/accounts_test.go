@@ -203,6 +203,38 @@ func testAccountsLifecycle(t *testing.T, store *Store) {
 		t.Fatal(all)
 	}
 
+	// The owner's channel is saved only after Discord accepts a message; the secret never returns.
+	const hook = "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz"
+	discordSignIn, answer, posted := api.Accounts.client, 404, 0
+	api.Accounts.client = &http.Client{Transport: admissionTransport(func(r *http.Request) (*http.Response, error) {
+		posted++
+		if r.URL.Scheme+"://"+r.URL.Host+r.URL.Path != hook {
+			t.Error("posted to", r.URL.Host)
+		}
+		return &http.Response{StatusCode: answer, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"m"}`))}, nil
+	})}
+	alertsState := func(want string) {
+		t.Helper()
+		if body := expect(call("GET", "/api/me/servers", owner, nil), 200).Body.String(); !strings.Contains(body, want) || strings.Contains(body, "webhooks") {
+			t.Fatal(body)
+		}
+	}
+	expect(call("PUT", "/api/me/alerts", nil, map[string]string{"webhook": hook}), 401)
+	expect(call("PUT", "/api/me/alerts", owner, map[string]string{"webhook": "https://evil.example/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz"}), 400)
+	if posted != 0 {
+		t.Fatal("request sent for a refused webhook")
+	}
+	expect(call("PUT", "/api/me/alerts", owner, map[string]string{"webhook": hook}), 400)
+	answer = 500
+	expect(call("PUT", "/api/me/alerts", owner, map[string]string{"webhook": hook}), 503)
+	alertsState(`"alerts":{"enabled":false,"rejected":false}`)
+	answer = 200
+	expect(call("PUT", "/api/me/alerts", owner, map[string]string{"webhook": strings.Replace(hook, "discord.com", "ptb.discord.com", 1)}), 200)
+	alertsState(`"alerts":{"enabled":true,"rejected":false}`)
+	expect(call("DELETE", "/api/me/alerts", owner, nil), 200)
+	alertsState(`"alerts":{"enabled":false,"rejected":false}`)
+	api.Accounts.client = discordSignIn
+
 	// The administrator moves, hands over, hides and only then deletes the server.
 	adminPath := "/api/admin/servers/" + strconv.Itoa(server.ID)
 	edit := map[string]any{"name": "Назва", "description": "", "link": "", "telegram": "", "discord": "", "youtube": "", "ip": "127.0.0.1", "port": "25565", "hidden": false, "ownerID": "800002"}

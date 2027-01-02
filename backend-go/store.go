@@ -178,7 +178,7 @@ func (s *Store) Record(ctx context.Context, srv Server, result PingResult, onlin
 		return err
 	}
 	if online {
-		_, err = tx.Exec(ctx, `UPDATE outages SET ended_at=now(),attempts=0,next_attempt=now() WHERE server_id=$1 AND ended_at IS NULL`, srv.ID)
+		_, err = tx.Exec(ctx, `UPDATE outages SET ended_at=now(),attempts=0,next_attempt=now(),owner_attempts=0,owner_next_attempt=now() WHERE server_id=$1 AND ended_at IS NULL`, srv.ID)
 	} else {
 		_, err = tx.Exec(ctx, `INSERT INTO outages(server_id,reason) VALUES($1,$2) ON CONFLICT (server_id) WHERE ended_at IS NULL DO NOTHING`, srv.ID, result.Failure)
 	}
@@ -196,7 +196,7 @@ func (s *Store) Record(ctx context.Context, srv Server, result PingResult, onlin
 // OpenOutages lists servers already known to be down. A hidden server is not polled,
 // so its outage is closed without an alert.
 func (s *Store) OpenOutages(ctx context.Context) (map[int]bool, error) {
-	if _, err := s.pool.Exec(ctx, `UPDATE outages o SET ended_at=now(),up_notified_at=now() FROM servers s WHERE s.id=o.server_id AND s.hidden AND o.ended_at IS NULL`); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE outages o SET ended_at=now(),up_notified_at=now(),owner_up_at=now() FROM servers s WHERE s.id=o.server_id AND s.hidden AND o.ended_at IS NULL`); err != nil {
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT server_id FROM outages WHERE ended_at IS NULL`)

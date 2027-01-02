@@ -136,6 +136,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Owners may have their own channels even when administrators have none.
+	if alerts == nil && api.Accounts != nil {
+		alerts = &Alerts{store: store, publicURL: api.Accounts.publicURL, client: discordClient()}
+	}
 	outageRecheckDelay = min(outageRecheckDelay, store.pollInterval/4)
 	networkCheckTarget = env("UM_NETWORK_CHECK", networkCheckTarget)
 	if _, _, err = net.SplitHostPort(networkCheckTarget); err != nil && networkCheckTarget != "off" {
@@ -151,8 +155,10 @@ func run() error {
 	wg.Add(1)
 	go func() { defer wg.Done(); api.Admission.worker(workerCtx) }()
 	if alerts != nil {
-		wg.Add(1)
-		go func() { defer wg.Done(); alerts.worker(workerCtx) }()
+		for _, deliver := range []func(context.Context) error{alerts.deliver, alerts.deliverOwners} {
+			wg.Add(1)
+			go func() { defer wg.Done(); alerts.worker(workerCtx, deliver) }()
+		}
 	}
 	wg.Add(1)
 	go func() {
